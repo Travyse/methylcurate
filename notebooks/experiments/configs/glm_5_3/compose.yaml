@@ -10,13 +10,17 @@ services:
       - /Users/travyse/Documents/Research/Agentic-AI/methylcurate/pyproject.toml:/app/pyproject.toml
       - "/Volumes/My Passport/methylcurate/glm_5_3:/app/outputs"
       # To use a custom LLM config file, uncomment and place llm_config.yml next to compose.yaml:
-      # - ./llm_config.yml:/app/llm_config.yml:ro
+      - "/Users/travyse/Documents/Research/Agentic-AI/methylcurate/notebooks/experiments/configs/glm_5_3/llm_config.yml:/app/llm_config.yml:ro"
+      # To use a shared persistent GEO download cache, uncomment:
+      - "/Volumes/My Passport/methylcurate/cache:/app/cache"
     environment:
       - AAIS_OUTPUT_DIR=/app/outputs
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - OLLAMA_MODEL=glm-5.3:cloud
       # Set LLM_CONFIG_PATH to use a custom LLM config file:
-      # - LLM_CONFIG_PATH=/app/llm_config.yml
+      - LLM_CONFIG_PATH=/app/llm_config.yml
+      # Set AAIS_CACHE_DIR to use a shared persistent GEO download cache:
+      - AAIS_CACHE_DIR=/app/cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

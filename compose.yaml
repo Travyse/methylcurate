@@ -13,6 +13,8 @@ services:
       # - ./llm_config.example.yml:/app/llm_config.yml:ro
       # To use a custom QC config file, uncomment and place qc_config.yml next to compose.yaml:
       # - ./qc_config.example.yml:/app/qc_config.yml:ro
+      # To use a shared persistent GEO download cache, uncomment:
+      # - cache:/app/cache
     environment:
       - AAIS_OUTPUT_DIR=/app/outputs
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
@@ -21,6 +23,8 @@ services:
       # - LLM_CONFIG_PATH=/app/llm_config.yml
       # Set QC_CONFIG_PATH to use a custom QC config file:
       # - QC_CONFIG_PATH=/app/qc_config.yml
+      # Set AAIS_CACHE_DIR to use a shared persistent GEO download cache:
+      # - AAIS_CACHE_DIR=/app/cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -41,3 +45,4 @@ services:
 
 volumes:
   outputs:
+  # cache:

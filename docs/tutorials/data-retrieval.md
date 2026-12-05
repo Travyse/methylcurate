@@ -59,3 +59,5 @@ For each dataset retrieved, you will find the DNA methylation data matrix file a
 ### Cached Downloads
 
 For each dataset requested, the softfile and a copy of the dataset metadata is stored in `<output_root>/cache/`. Subsequent requests will retrieve the cached data.
+
+To use a different cache location (e.g. a shared, persistent directory across deployments), set the `AAIS_CACHE_DIR` environment variable to the desired path. The directory is created if it does not exist. When the variable is unset, the default `<output_root>/cache/` location is used.

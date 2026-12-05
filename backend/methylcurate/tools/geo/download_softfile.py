@@ -7,9 +7,6 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse, urlunparse
 
-import GEOparse
-import numpy as np
-import pandas as pd
 import requests
 from joblib import Parallel, delayed
 from tqdm import tqdm
@@ -19,7 +16,9 @@ from ...contracts.common import ArtifactRef
 from ...contracts.geo import GEODownloadBatchInput, GEODownloadBatchResult, GEODownloadResult
 from ...utils.exception_handling import classify_geo_error
 from ...utils.helper import compute_sha256, write_feather
-from .extract_sample_level_metadata import _merge_to_dataframe
+from .softfile_stream import download_family_soft, extract_soft_methylation, parse_soft_series
+
+GEO_DOWNLOAD_JOBS = int(os.environ.get("MC_GEO_DOWNLOAD_JOBS", "1"))
 
 
 def _family_soft_path(output_dir: str, accession: str) -> str:
@@ -36,13 +35,14 @@ def _family_soft_path(output_dir: str, accession: str) -> str:
 
 
 def _cache_metadata(gse: Any) -> dict[str, Any]:
-    """Extract and cache per-sample and dataset-level metadata from a GEOparse GSE object.
+    """Extract and cache per-sample and dataset-level metadata from a parsed family SOFT series.
 
     Collects sample metadata for each GSM, top-level dataset fields (title, summary,
     overall_design), and any supplementary-file metadata keys.
 
     Args:
-        gse: A GEOparse GSE object.
+        gse: A parsed series object exposing ``metadata`` and ``gsms``
+            (e.g. from :func:`methylcurate.tools.geo.softfile_stream.parse_soft_series`).
 
     Returns:
         A dict with keys ``sample_metadata`` and ``dataset_metadata``.
@@ -61,46 +61,30 @@ def _cache_metadata(gse: Any) -> dict[str, Any]:
     return metadata
 
 
-def _cache_methylation_data(gse: Any, output_dir: str) -> pd.DataFrame:
-    """Extract and cache methylation data from a GEOparse GSE object.
+def _resolve_cache_dir(base_dir: str) -> str:
+    """Resolve the shared GEO cache directory.
 
-    Iterates over each GSM sample, filters rows by detection p-value <= 0.05,
-    and collects ``VALUE`` / ``ID_REF`` columns into a merged DataFrame.
+    Uses the ``AAIS_CACHE_DIR`` environment variable when set, creating the
+    directory (and any missing parents) if it does not exist. Falls back to
+    the location derived from ``base_dir`` when the variable is unset or
+    empty.
 
     Args:
-        gse: A GEOparse GSE object containing GSM samples with methylation tables.
-        output_dir: Directory for caching (unused by this function but passed
-            for interface compatibility).
+        base_dir: Dataset-specific output directory used to derive the
+            fallback cache location.
 
     Returns:
-        Merged methylation matrix as a DataFrame keyed by sample (``Sample``).
-        Returns an empty DataFrame if no valid methylation data is found.
+        The cache directory path, which is created if it did not exist.
     """
-    methylation_rows = []
-    methylation_col_names = []
-
-    for gsm_name, gsm in gse.gsms.items():
-        sample_data = gsm.table
-        if sample_data is None or len(sample_data.columns.tolist()) < 1:
-            continue
-
-        detection_cols = [x for x in sample_data.columns if "detection" in x.lower()]
-        if len(detection_cols) > 0:
-            sample_data = sample_data[sample_data[detection_cols[0]] <= 0.05]
-        else:
-            print(f"\nNo detection columns found: {sample_data.columns.tolist()}")
-
-        if sample_data.empty or len(sample_data.columns.tolist()) < 1:
-            continue
-
-        methylation_rows.append([gsm_name] + sample_data["VALUE"].tolist())
-        methylation_col_names.append(["Sample"] + sample_data["ID_REF"].tolist())
-
-    if len(methylation_rows) == 0:
-        return pd.DataFrame()  # Return empty DataFrame if no valid methylation data found
-
-    df = _merge_to_dataframe(methylation_rows, methylation_col_names, index_col="Sample")
-    return df.astype(np.float32)
+    cache_dir = os.getenv("AAIS_CACHE_DIR")
+    if cache_dir:
+        cache_dir = os.path.expanduser(cache_dir)
+        os.makedirs(cache_dir, exist_ok=True)
+        return cache_dir
+    parent_dir = os.path.dirname(os.path.dirname(os.path.dirname(base_dir)))
+    fallback_cache_dir = os.path.join(parent_dir, "cache")
+    os.makedirs(fallback_cache_dir, exist_ok=True)
+    return fallback_cache_dir
 
 
 def _download_geo_dataset(accession: str, output_dir: str):
@@ -108,14 +92,15 @@ def _download_geo_dataset(accession: str, output_dir: str):
 
     Checks a shared cache directory first. On cache hit, returns existing
     artifacts for the SOFT file, metadata JSON, and pre-QC methylation matrix.
-    On cache miss, retrieves the dataset via GEOparse, extracts per-sample
-    metadata and methylation data, writes cache files, and collects
-    supplementary-file URLs. Retries up to 3 times on download errors.
+    On cache miss, retrieves the dataset's family SOFT file, extracts
+    per-sample metadata and methylation data via bounded-memory streaming
+    parsers, writes cache files, and collects supplementary-file URLs.
+    Retries up to 3 times on download errors.
 
     Args:
         accession: GEO accession code (e.g. ``"GSE12345"``).
         output_dir: Dataset-specific output directory (used to derive the
-            shared cache directory).
+            shared cache directory when ``AAIS_CACHE_DIR`` is not set).
 
     Returns:
         A tuple of ``(artifacts, supplementary_files, result)`` where:
@@ -134,10 +119,7 @@ def _download_geo_dataset(accession: str, output_dir: str):
     artifacts: list[ArtifactRef] = []
     os.makedirs(output_dir, exist_ok=True)
 
-    # Get parent directory of output_dir
-    parent_dir = os.path.dirname(os.path.dirname(os.path.dirname(output_dir)))
-    cache_output_dir = os.path.join(parent_dir, "cache")
-    os.makedirs(cache_output_dir, exist_ok=True)
+    cache_output_dir = _resolve_cache_dir(output_dir)
     cached_soft_path = os.path.join(cache_output_dir, f"{accession}_family.soft.gz")
     print(f"Checking cache for {accession} at {cached_soft_path}...")
     if os.path.exists(cached_soft_path):
@@ -158,9 +140,9 @@ def _download_geo_dataset(accession: str, output_dir: str):
         metadata_path = os.path.join(cache_output_dir, f"{accession}_metadata.json")
         methylation_data_path = os.path.join(cache_output_dir, f"{accession}_preqc_methylation_matrix.feather")
         if any([not os.path.exists(p) for p in [metadata_path, methylation_data_path]]):
-            g = GEOparse.get_GEO(filepath=cached_soft_path, silent=True)
+            g = parse_soft_series(cached_soft_path)
             metadata = _cache_metadata(g)
-            methylation_data = _cache_methylation_data(g, cache_output_dir)
+            methylation_data = extract_soft_methylation(cached_soft_path)
             with open(metadata_path, "w") as f:
                 json.dump(metadata, f, indent=4)
 
@@ -217,9 +199,9 @@ def _download_geo_dataset(accession: str, output_dir: str):
     # Download
     for _ in range(3):
         try:
-            gse = GEOparse.get_GEO(accession, destdir=cache_output_dir, silent=True)
+            download_family_soft(accession, cache_output_dir)
 
-            # Verify expected output (best-effort; GEOparse may still succeed with a different artifact set)
+            # Verify expected output (best-effort; the download may target a different filename for non-standard accessions)
             if os.path.exists(cached_soft_path):
                 artifacts.append(
                     ArtifactRef.model_validate(
@@ -233,8 +215,9 @@ def _download_geo_dataset(accession: str, output_dir: str):
                         }
                     )
                 )
+                gse = parse_soft_series(cached_soft_path)
                 metadata = _cache_metadata(gse)
-                methylation_data = _cache_methylation_data(gse, cache_output_dir)
+                methylation_data = extract_soft_methylation(cached_soft_path)
                 metadata_path = os.path.join(cache_output_dir, f"{accession}_metadata.json")
                 methylation_data_path = os.path.join(cache_output_dir, f"{accession}_preqc_methylation_matrix.feather")
                 with open(metadata_path, "w") as f:
@@ -302,7 +285,7 @@ def download_geo_datasets(config: GEOIngestionConfig, batch: GEODownloadBatchInp
       - continues on errors (partial success allowed)
     """
     # TODO: Restructure this to download in batches of 5 or so (I can configure this)
-    results: list[Any] = Parallel(n_jobs=-1)(
+    results: list[Any] = Parallel(n_jobs=GEO_DOWNLOAD_JOBS)(
         delayed(_download_geo_dataset)(item.accession, os.path.join(config.output_root, item.accession)) for item in batch.geo_downloads
     )
 
@@ -349,7 +332,7 @@ def _check_supplementary_files(gse: Any):
     insensitive) and gathers all associated URLs.
 
     Args:
-        gse: A GEOparse GSE object whose metadata may contain supplementary
+        gse: A parsed series object whose metadata may contain supplementary
             file references.
 
     Returns:
@@ -397,7 +380,8 @@ def download(accession_code: str, url: str, destdir: str | Path = ".", chunk_siz
         url: The URL to download from (FTP URLs are automatically converted
             to HTTPS).
         destdir: Destination directory (used to derive the shared cache
-            directory). Defaults to ``"."``.
+            directory when ``AAIS_CACHE_DIR`` is not set). Defaults to
+            ``"."``.
         chunk_size: Stream read chunk size in bytes. Defaults to
             ``1024 * 1024`` (1 MiB).
         max_retries: Maximum download attempts before raising an error.
@@ -418,9 +402,8 @@ def download(accession_code: str, url: str, destdir: str | Path = ".", chunk_siz
     https_url = ftp_to_https(url)
     filename = Path(urlparse(https_url).path).name
 
-    # Get parent directory of output_dir
-    parent_dir = os.path.dirname(os.path.dirname(os.path.dirname(destdir)))
-    cache_download_path = os.path.join(parent_dir, "cache", filename)
+    cache_output_dir = _resolve_cache_dir(str(destdir))
+    cache_download_path = os.path.join(cache_output_dir, filename)
     print(f"Checking cache for {accession_code} at {cache_download_path}...")
     if os.path.exists(cache_download_path):
         print(f"File already exists for {accession_code} at {cache_download_path}, skipping download.")
@@ -505,5 +488,5 @@ def parallel_downloads(accession_code: str, urls: list[str], destdir: str, chunk
         RuntimeError: If any individual download fails after all retries.
     """
     print(f"Starting parallel downloads for {accession_code} from URLs: {urls}")
-    artifacts = Parallel(n_jobs=-1)(delayed(download)(accession_code, url, destdir, chunk_size) for url in urls)
+    artifacts = Parallel(n_jobs=GEO_DOWNLOAD_JOBS)(delayed(download)(accession_code, url, destdir, chunk_size) for url in urls)
     return {"artifacts": artifacts}
