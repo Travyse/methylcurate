@@ -1,7 +1,6 @@
 __all__ = [
     "get_metadata_dataframe",
     "get_available_methylation_dataframe",
-    "get_all_methylation_aging_clocks",
     "compute_age_acceleration",
     "get_dataset_predictions",
     "compute_mae",
@@ -15,15 +14,12 @@ import json
 import os
 from collections.abc import Sequence
 from functools import reduce
-from typing import Any, get_args
+from typing import Any
 
 import pandas as pd
-import pyaging as pya
 import statsmodels.api as sm
-import torch
 from scipy import stats
 
-from ...contracts.clocks import MethylationAgingClock, MethylationClocks
 from ...utils.helper import PROJECT_ROOT, load_metadata_aligned_methylation_data, read_feather
 from .clock_models import CorticalAge, PCBrainAge
 
@@ -128,27 +124,6 @@ def get_dataset_predictions(accession_code: str, artifacts: list[Any]) -> pd.Dat
         return pd.read_csv(dataset_predictions_artifact.path, index_col=0)
 
     raise ValueError("No dataset predictions")
-
-
-def get_all_methylation_aging_clocks(output_dir: str) -> list[MethylationAgingClock]:
-    """
-    Retrieve all available methylation aging clocks from the specified output directory.
-
-    Args:
-        output_dir (str): The directory containing the clock metadata.
-
-    Returns:
-        List[MethylationAgingClock]: A list of available methylation aging clocks.
-    """
-    methylation_clocks = set()
-    pya.utils.show_all_clocks(os.path.join(output_dir))
-    clock_metadata = torch.load(os.path.join(output_dir, "all_clock_metadata.pt"), weights_only=False)
-    for clock_name in clock_metadata.keys():
-        if clock_name in get_args(MethylationClocks):
-            # if metadata.get("data_type") == "methylation" and metadata.get("species") == "Homo sapiens":
-            methylation_clocks.add(clock_name)
-    methylation_clocks = [MethylationAgingClock.model_validate({"clock_name": clock_name}) for clock_name in sorted(list(methylation_clocks))]
-    return sorted(methylation_clocks, key=lambda c: c.clock_name.lower())
 
 
 def compute_age_acceleration(adata: Any, clock_names: Sequence[str]):

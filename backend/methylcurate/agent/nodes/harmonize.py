@@ -291,7 +291,6 @@ async def higher_level_disease_mapping_node(state: HarmonizationSubgraphState, c
     ) = await _harmonize_ontology_group_labels(harmonized_labels, config, ontology="mondo")
 
     proper_group_mapping = construct_raw_to_harmonized_label_mapping(granular_to_coarse_disease_label_mapping, disease_group_harmonization_mapping)
-    return_dict["disease_group_mapping"] = disease_group_harmonization_mapping.model_dump()
     artifacts = []
     for accession_code in running_accession_codes:
         disease_mapping = _get_harmonization_results("disease", accession_code, state.config.artifacts)
@@ -462,7 +461,6 @@ async def higher_level_tissue_mapping_node(state: HarmonizationSubgraphState, co
         tissue_group_harmonization_mapping,
     ) = await _harmonize_ontology_group_labels(harmonized_labels, config, ontology="uberon")
     proper_group_mapping = construct_raw_to_harmonized_label_mapping(granular_to_coarse_tissue_label_mapping, tissue_group_harmonization_mapping)
-    return_dict["tissue_group_mapping"] = tissue_group_harmonization_mapping.model_dump()
     artifacts = []
     for accession_code in running_accession_codes:
         rows = []

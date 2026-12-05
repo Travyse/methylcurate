@@ -11,17 +11,9 @@
     "format:fix": "biome format --write .",
     "lint:fix": "biome check --write ."
   },
-  "prettier": {
-    "plugins": [
-      "prettier-plugin-tailwindcss"
-    ],
-    "tailwindStylesheet": "app/globals.css"
-  },
   "dependencies": {
     "@assistant-ui/react": "^0.12.9",
-    "@assistant-ui/react-langgraph": "^0.12.4",
     "@assistant-ui/react-markdown": "^0.12.3",
-    "@langchain/langgraph-sdk": "^1.6.0",
     "@radix-ui/react-avatar": "^1.1.11",
     "@radix-ui/react-collapsible": "^1.1.12",
     "@radix-ui/react-dialog": "^1.1.15",
@@ -31,7 +23,6 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.563.0",
-    "motion": "^12.34.0",
     "next": "16.1.6",
     "radix-ui": "^1.4.3",
     "react": "^19.2.4",
@@ -46,15 +37,10 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.3.14",
-    "@eslint/eslintrc": "^3",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^25",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint": "^10",
-    "eslint-config-next": "16.1.6",
-    "prettier": "^3.8.1",
-    "prettier-plugin-tailwindcss": "^0.7.2",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

@@ -1,7 +1,5 @@
 __all__ = [
-    "format_methylation_data",
     "format_individual_methylation_data",
-    "merge_formatted_supplementary_data",
     "_create_subject_id_mapping",
 ]
 import asyncio
@@ -33,7 +31,6 @@ from ...agent.llm.logged_client import (
     _render_preview,
     _schema_name,
 )
-from ...agent.state.models import GeoDatasetState, GEOIngestionConfig, GeoIngestionSubgraphState
 from ...contracts.common import ArtifactRef
 from ...contracts.geo import (
     ForcedSampleDataResolution,
@@ -1065,101 +1062,6 @@ async def format_individual_methylation_data(
     )
 
 
-def merge_formatted_supplementary_data(state: GeoIngestionSubgraphState, accession_code: str) -> pd.DataFrame:
-    """Concatenate all formatted supplementary data for a GEO accession.
-
-    Finds all formatted methylation artifacts belonging to the given
-    accession and row-wise concatenates them.
-
-    Args:
-        state: The geo ingestion subgraph state containing config and
-            datasets.
-        accession_code: GEO accession identifier.
-
-    Returns:
-        A DataFrame of concatenated formatted methylation data.
-    """
-    state_config = state.config
-    dataset_state = state.datasets[accession_code]
-    print(f"\nDataset supplementary data state: {dataset_state.supplementary_data}")
-    formatted_artifacts = [
-        a for a in state_config.artifacts if (a.kind == "supplementary_file_methylation_data_formatted") and (a.accession_code == accession_code)
-    ]
-    formatted_datasets = [pd.read_csv(artifact.path, index_col=0) for artifact in formatted_artifacts]
-    merged_data = pd.concat(formatted_datasets, axis=0)
-    return merged_data
-
-
-async def format_methylation_data(
-    state_config: GEOIngestionConfig, state: GeoDatasetState, config: RunnableConfig, messages: list[AnyMessage]
-) -> dict[str, Any]:
-    """Format all supplementary methylation files for a dataset.
-
-    Iterates over every supplementary methylation data artifact for
-    the accession, processes detection columns where present, and
-    concatenates the results into a single pre-QC methylation matrix
-    CSV.  New artifacts are consolidated into the return dict.
-
-    Args:
-        state_config: GEO ingestion configuration with artifact list.
-        state: Per-dataset state containing accession and output
-            directory.
-        config: LangChain runnable config providing LLM dependencies.
-        messages: Prior conversation messages for context.
-
-    Returns:
-        A dict with the updated config (including new artifacts).
-    """
-    formatted_datasets = []
-    accession_code = state.accession
-    methylation_dataframe_output_path = os.path.join(state.output_dir, "preqc_methylation_matrix.csv")
-    return_dict = {"config": state_config.model_dump()}
-
-    sample_data_artifacts = [
-        a for a in state_config.artifacts if (a.kind == "supplementary_file_methylation_data") and (a.accession_code == accession_code)
-    ]
-    sample_datasets = [_read_sample_data(artifact.path) for artifact in sample_data_artifacts]
-    collected_artifacts = []
-
-    for sample_data_artifact, sample_data in zip(sample_data_artifacts, sample_datasets, strict=True):
-        if _check_for_detection_columns(sample_data):
-            df, artifact = await _process_detection_columns(sample_data_artifact, sample_data, config, messages)
-            collected_artifacts.append(artifact)
-        else:
-            df = _matrix_shape_check(sample_data)
-        formatted_datasets.append(df)
-    formatted_data = pd.concat(formatted_datasets, axis=0).astype(np.float32)
-
-    if not os.path.exists(methylation_dataframe_output_path):
-        formatted_data.to_csv(methylation_dataframe_output_path, index=True)
-        methylation_artifact = ArtifactRef.model_validate(
-            {
-                "accession_code": accession_code,
-                "path": methylation_dataframe_output_path,
-                "kind": "preqc_methylation_data",
-                "sha256": compute_sha256(methylation_dataframe_output_path, is_path=True),
-                "bytes": os.path.getsize(methylation_dataframe_output_path),
-                "created_at": datetime.now(UTC).isoformat(),
-            }
-        )
-    else:
-        if next((a for a in state_config.artifacts if a.path == methylation_dataframe_output_path), None) is None:
-            methylation_artifact = ArtifactRef.model_validate(
-                {
-                    "accession_code": accession_code,
-                    "path": methylation_dataframe_output_path,
-                    "kind": "preqc_methylation_data",
-                    "sha256": compute_sha256(methylation_dataframe_output_path, is_path=True),
-                    "bytes": os.path.getsize(methylation_dataframe_output_path),
-                    "created_at": datetime.now(UTC).isoformat(),
-                }
-            )
-    collected_artifacts.append(methylation_artifact)
-
-    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], collected_artifacts)
-    return return_dict
-
-
 def generate_lexical_features(name: str) -> LexFeat:
     """Tokenize and normalize a column name into lexical features.
 
@@ -1365,51 +1267,6 @@ def lexical_score_matrix(A: list[str], B: list[str], workers: int = 0, no_count_
 
     S = (S * tok_pen).astype(np.float32)
     return S
-
-
-def extract_subject_column_mapping(metadata_artifact: ArtifactRef, sample_data_df: pd.DataFrame, return_dict: dict[str, Any]) -> Any:
-    """Map sample data indices to metadata subject IDs via lexical scoring.
-
-    Reads the metadata CSV, computes a lexical similarity matrix
-    between sample data index values and metadata Subject entries, and
-    saves the best mapping as a JSON artifact.
-
-    Args:
-        metadata_artifact: Artifact reference for the metadata CSV.
-        sample_data_df: Methylation DataFrame whose index values are
-            sample-level identifiers.
-        return_dict: Mutable result dict whose "config"."artifacts"
-            will be updated with the mapping artifact.
-
-    Returns:
-        The updated return_dict.
-    """
-    metadata_df = pd.read_csv(metadata_artifact.path, index_col=0)
-    subject_ids = metadata_df["Subject"].tolist()
-    print(f"\nMetadata subject IDs: {subject_ids}")
-    sample_data_subjects = sample_data_df.index.tolist()
-    print(f"\nSample data subjects: {sample_data_subjects}")
-    score_matrix = lexical_score_matrix(sample_data_subjects, subject_ids)
-    best_j = np.argmax(score_matrix, axis=1)
-    mapper = {sample_data_subjects[i]: subject_ids[j] for i, j in enumerate(best_j)}
-    print(f"\nGenerated subject mapping: {mapper}")
-    # Save mapper
-    mapper_artifact_path = os.path.join(os.path.dirname(metadata_artifact.path), f"{metadata_artifact.accession_code}_subject_mapping.json")
-    with open(mapper_artifact_path, "w", encoding="utf-8") as f:
-        json.dump(mapper, f, ensure_ascii=False, indent=2)
-    mapper_artifact = ArtifactRef.model_validate(
-        {
-            "accession_code": metadata_artifact.accession_code,
-            "path": mapper_artifact_path,
-            "kind": "subject_column_mapping",
-            "sha256": compute_sha256(mapper_artifact_path, is_path=True),
-            "bytes": os.path.getsize(mapper_artifact_path),
-            "created_at": datetime.now(UTC).isoformat(),
-        }
-    )
-    return_dict["config"]["artifacts"] = consolidate_artifacts(return_dict["config"]["artifacts"], [mapper_artifact])
-
-    return return_dict
 
 
 def _extract_best_subject_id_fields(user_input: Any, target_values: list[str]) -> tuple[str | None, str | None]:

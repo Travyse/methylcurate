@@ -9,6 +9,7 @@
     },
     "edit": {
       "*": "ask",
+      "successor/*": "allow",
       "tests/*": "allow",
       "backend/*": "allow",
       "frontend/*": "allow",

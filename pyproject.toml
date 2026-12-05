@@ -43,6 +43,7 @@ dependencies = [
   "rich~=14.2",
   "scikit-learn~=1.8",
   "scipy~=1.16",
+  "six~=1.16",
   "statsmodels~=0.14",
   "tabulate~=0.9",
   "torch~=2.10",

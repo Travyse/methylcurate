@@ -1,12 +1,11 @@
 __all__ = [
-    "get_platform_title",
     "get_platform_gpls",
-    "get_all_methylation_data",
     "get_platform_metadata",
     "extract_dataset_metadata",
     "generate_summary_data",
 ]
 
+import gzip
 import os
 import re
 import time
@@ -14,12 +13,10 @@ from datetime import UTC, datetime
 from itertools import chain
 from typing import Any, get_args
 
-import GEOparse
-import numpy as np
 import pandas as pd
 import requests
 
-from ...agent.state.models import GeoDatasetState, GEOIngestionConfig
+from ...agent.state.models import GEOIngestionConfig
 from ...contracts.common import ArtifactRef
 from ...contracts.geo import (
     Concept,
@@ -142,6 +139,11 @@ def apply_extraction_rule(field_values: list[str], rule: ExtractionRule) -> tupl
     return None, None
 
 
+_NCBI_REQUEST_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+}
+
+
 def _get_platform_title_from_gsm(gpl: str, max_retries: int = 3) -> str | None:
     """Fetch the platform title for a GPL accession from NCBI GEO.
 
@@ -159,11 +161,13 @@ def _get_platform_title_from_gsm(gpl: str, max_retries: int = 3) -> str | None:
     url = f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={gpl}&form=text&view=brief"
     for _attempt in range(1, max_retries + 1):
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=(10, 30), headers=_NCBI_REQUEST_HEADERS)
             response.raise_for_status()
             for line in response.text.split("\n"):
                 if line.startswith("!Platform_title"):
-                    return line.split("=")[1].strip()
+                    parts = line.split("=", 1)
+                    if len(parts) == 2 and parts[1].strip():
+                        return parts[1].strip()
 
         except Exception as e:
             print(f"Error fetching data for {gpl}: {e}")
@@ -188,11 +192,13 @@ def _get_platform_gpl_from_accession_code(accession_code: str, max_retries: int 
     url = f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={accession_code}&form=text&view=brief"
     for _attempt in range(1, max_retries + 1):
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=(10, 30), headers=_NCBI_REQUEST_HEADERS)
             response.raise_for_status()
             for line in response.text.split("\n"):
                 if line.startswith("!Series_platform_id"):
-                    return line.split("=")[1].strip()
+                    parts = line.split("=", 1)
+                    if len(parts) == 2 and parts[1].strip():
+                        return parts[1].strip()
 
         except Exception as e:
             print(f"Error fetching data for {accession_code}: {e}")
@@ -200,72 +206,146 @@ def _get_platform_gpl_from_accession_code(accession_code: str, max_retries: int 
     return None
 
 
-def get_platform_gpls(gse: Any = None, accession_code: str = None) -> list[str]:  # type: ignore
+def _parse_platform_metadata_from_soft_file(soft_file_path: str) -> tuple[list[str], dict[str, str]]:
+    """Parse platform GPL identifiers and titles from a GEO family SOFT file.
+
+    Streams the file once (transparently decompressing ``.gz`` files),
+    collecting every ``!Series_platform_id`` value and, within each
+    ``^PLATFORM`` block, the corresponding ``!Platform_title``.
+
+    Args:
+        soft_file_path: Path to a GEO family SOFT file (plain or gzipped).
+
+    Returns:
+        A tuple of ``(gpls, titles)`` where ``gpls`` is the ordered list of
+        unique GPL identifiers and ``titles`` maps each GPL to its title
+        (only for platforms with a ``!Platform_title`` in the file).
+    """
+    opener: Any = gzip.open if soft_file_path.endswith(".gz") else open
+    gpls: list[str] = []
+    titles: dict[str, str] = {}
+    current_gpl: str | None = None
+    with opener(soft_file_path, "rt", errors="ignore") as f:  # type: ignore[union-attr]
+        for line in f:
+            if line.startswith("!Series_platform_id"):
+                parts = line.split("=", 1)
+                if len(parts) == 2 and parts[1].strip():
+                    gpl = parts[1].strip()
+                    if gpl not in gpls:
+                        gpls.append(gpl)
+            elif line.startswith("^PLATFORM"):
+                parts = line.split("=", 1)
+                current_gpl = parts[1].strip() if len(parts) == 2 and parts[1].strip() else None
+            elif line.startswith("!Platform_title") and current_gpl is not None:
+                parts = line.split("=", 1)
+                if len(parts) == 2 and parts[1].strip():
+                    titles[current_gpl] = parts[1].strip()
+    return gpls, titles
+
+
+def _resolve_platforms(
+    gse: Any = None,
+    accession_code: str | None = None,
+    soft_file_path: str | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Resolve platform GPL identifiers and locally-parsed platform titles.
+
+    Sources are consulted in order, stopping at the first that yields
+    platforms: (1) the ``gse`` object's metadata, (2) a local family SOFT
+    file at ``soft_file_path``, (3) an NCBI HTTP lookup for
+    ``accession_code``.
+
+    Args:
+        gse: A GEOparse GSE object whose ``metadata["platform_id"]`` lists
+            the dataset's platforms.
+        accession_code: GEO accession identifier (e.g. "GSE12345") used for
+            the NCBI HTTP fallback.
+        soft_file_path: Path to a downloaded family SOFT file parsed locally
+            instead of querying NCBI.
+
+    Returns:
+        A tuple of ``(platforms, titles)`` where ``platforms`` is a list of
+        GPL identifiers (empty if none could be resolved) and ``titles`` maps
+        GPL identifiers to titles parsed from the local SOFT file (empty when
+        the local file was not used).
+    """
+    platforms: list[str] = []
+    titles: dict[str, str] = {}
+    if gse is not None:
+        platforms = [str(p) for p in gse.metadata.get("platform_id", [])]
+    if not platforms and soft_file_path is not None and os.path.exists(soft_file_path):
+        platforms, titles = _parse_platform_metadata_from_soft_file(soft_file_path)
+    if not platforms and accession_code:
+        platform = _get_platform_gpl_from_accession_code(accession_code)
+        if platform is not None:
+            platforms = [platform]
+    return platforms, titles
+
+
+def get_platform_gpls(gse: Any = None, accession_code: str | None = None, soft_file_path: str | None = None) -> list[str]:
     """Return the platform GPL identifiers for a GEO dataset.
 
+    Platform identifiers are resolved in order from the ``gse`` object's
+    metadata, a local family SOFT file at ``soft_file_path``, and finally
+    an NCBI HTTP lookup for ``accession_code``.
+
     Args:
-        gse: A GEOparse GSE object whose ``.name`` yields the accession.
-        accession_code: Fallback accession string used when ``gse`` is None.
+        gse: A GEOparse GSE object whose ``metadata["platform_id"]`` lists
+            the dataset's platforms.
+        accession_code: GEO accession identifier (e.g. "GSE12345") used for
+            the NCBI HTTP fallback.
+        soft_file_path: Path to a downloaded family SOFT file parsed locally
+            instead of querying NCBI.
 
     Returns:
-        A single-element list containing the platform GPL identifier.
+        The list of platform GPL identifiers.
 
     Raises:
-        RuntimeError: If the platform GPL could not be resolved via NCBI.
+        RuntimeError: If no platform GPL could be resolved from any source.
     """
-    gse_id = gse.name if gse is not None else accession_code
-    platform = _get_platform_gpl_from_accession_code(gse_id)
-    if platform is None:
-        raise RuntimeError("Could not determine platform GPLs for GSE")
-    return [platform]
+    platforms, _titles = _resolve_platforms(gse=gse, accession_code=accession_code, soft_file_path=soft_file_path)
+    if not platforms:
+        gse_id = gse.name if gse is not None else accession_code
+        raise RuntimeError(f"Could not determine platform GPLs for {gse_id}")
+    return platforms
 
 
-def get_platform_title(gse: Any = None, accession_code: str = None) -> str | None:  # type: ignore
-    """Return the human-readable platform title(s) for a GEO dataset.
-
-    Resolves GPL identifiers via ``get_platform_gpls`` and fetches each
-    platform title from NCBI.
-
-    Args:
-        gse: A GEOparse GSE object.
-        accession_code: Fallback accession string when ``gse`` is None.
-
-    Returns:
-        A comma-separated string of platform titles, or None if no platforms
-        could be resolved.
-    """
-    platforms = get_platform_gpls(gse=gse, accession_code=accession_code)
-    platform_set = set()
-    if len(platforms) < 1:
-        return None
-    for platform in platforms:
-        gpl_title = _get_platform_title_from_gsm(platform)
-        platform_set.add(gpl_title if gpl_title else platform)
-    return ", ".join(platform_set)
-
-
-def get_platform_metadata(gse: Any = None, accession_code: str = None) -> dict[str, Any]:  # type: ignore
+def get_platform_metadata(
+    gse: Any = None,
+    accession_code: str | None = None,
+    soft_file_path: str | None = None,
+) -> dict[str, Any] | None:
     """Return platform metadata for a GEO dataset.
 
-    Fetches the first platform's GPL identifier and title as a dictionary.
+    Platform GPL identifiers are resolved from the ``gse`` object's
+    metadata, a local family SOFT file at ``soft_file_path``, or an NCBI
+    HTTP lookup. Titles prefer values parsed from the local SOFT file and
+    fall back to a per-platform NCBI HTTP lookup.
 
     Args:
         gse: A GEOparse GSE object.
         accession_code: Fallback accession string when ``gse`` is None.
+        soft_file_path: Path to a downloaded family SOFT file parsed locally
+            instead of querying NCBI.
 
     Returns:
-        A dict with keys ``"platform_id"`` and ``"title"``, or None if no
-        platforms could be resolved.
+        A dict with keys ``"platform_id"`` and ``"title"`` for the first
+        resolved platform.
+
+    Raises:
+        RuntimeError: If no platform GPL could be resolved from any source.
     """
-    platforms = get_platform_gpls(gse=gse, accession_code=accession_code)
-    platform_metadata = {}
+    platforms, titles = _resolve_platforms(gse=gse, accession_code=accession_code, soft_file_path=soft_file_path)
+    if not platforms:
+        gse_id = gse.name if gse is not None else accession_code
+        raise RuntimeError(f"Could not determine platform GPLs for {gse_id}")
+    platform_metadata: dict[str, dict[str, str]] = {}
     for platform in platforms:
-        title = _get_platform_title_from_gsm(platform)
+        title = titles.get(platform)
+        if title is None:
+            title = _get_platform_title_from_gsm(platform)
         platform_metadata[platform] = {"platform_id": platform, "title": title if title else platform}
-    if len(platform_metadata) < 1:
-        return None  # type: ignore
-    platform = platforms[0]
-    return platform_metadata[platform]
+    return platform_metadata[platforms[0]]
 
 
 def _merge_to_dataframe(rows: list[Any], col_names: list[list[str]], index_col: str | None = None) -> pd.DataFrame:
@@ -612,69 +692,4 @@ def generate_summary_data(
             gpl=gpls,
         )
     return_dict["datasets"][accession_code]["metadata_summary"] = sample_summary.model_dump()
-    return return_dict
-
-
-def get_all_methylation_data(state_config: GEOIngestionConfig, state: GeoDatasetState) -> dict[str, Any]:
-    """Extract all methylation beta values from a GEO dataset.
-
-    Loads the GEO SOFT file from the download artifact, iterates over all GSM
-    samples, filters low-quality CpG sites via ``get_sample_data``, and merges
-    heterogeneous probe sets into a unified pre-QC methylation matrix CSV.
-
-    Args:
-        state_config: Configuration with output root and existing artifacts.
-        state: Workflow state carrying the GEO accession and download result.
-
-    Returns:
-        A dict with an ``"artifacts"`` list containing an ``ArtifactRef`` for
-        the generated pre-QC methylation matrix CSV.
-    """
-    methylation_rows = []
-    methylation_col_names = []
-    accession_code = state.accession
-    return_dict = {"artifacts": []}
-
-    gse = GEOparse.get_GEO(filepath=state.download_result.artifact.path, silent=True)  # type: ignore
-    methylation_dataframe_output_path = os.path.join(state_config.output_root, accession_code, "preqc_methylation_matrix.csv")
-
-    for gsm_name, gsm in gse.gsms.items():
-        # Remove poor quality CpG sites
-        sample_data = get_sample_data(accession_code, gsm_table=gsm.table, gsm_name=gsm_name)
-
-        if sample_data is None or len(sample_data.columns.tolist()) < 1:
-            print(f"{gsm_name} from {accession_code} has no data or is missing")
-            continue
-
-        methylation_rows.append([gsm_name] + sample_data["VALUE"].tolist())
-        methylation_col_names.append(["Sample"] + sample_data["ID_REF"].tolist())
-
-    methylation_df = _merge_to_dataframe(methylation_rows, methylation_col_names, index_col="Sample")
-    methylation_df = methylation_df.astype(np.float32)
-    if not os.path.exists(methylation_dataframe_output_path):
-        methylation_df.to_csv(methylation_dataframe_output_path, index=True)
-        methylation_artifact = ArtifactRef.model_validate(
-            {
-                "accession_code": accession_code,
-                "path": methylation_dataframe_output_path,
-                "kind": "preqc_methylation_data",
-                "sha256": compute_sha256(methylation_dataframe_output_path, is_path=True),
-                "bytes": os.path.getsize(methylation_dataframe_output_path),
-                "created_at": datetime.now(UTC).isoformat(),
-            }
-        )
-        return_dict["artifacts"] += [methylation_artifact]
-    else:
-        if next((a for a in state_config.artifacts if a.path == methylation_dataframe_output_path), None) is None:
-            methylation_artifact = ArtifactRef.model_validate(
-                {
-                    "accession_code": accession_code,
-                    "path": methylation_dataframe_output_path,
-                    "kind": "preqc_methylation_data",
-                    "sha256": compute_sha256(methylation_dataframe_output_path, is_path=True),
-                    "bytes": os.path.getsize(methylation_dataframe_output_path),
-                    "created_at": datetime.now(UTC).isoformat(),
-                }
-            )
-            return_dict["artifacts"] += [methylation_artifact]
     return return_dict

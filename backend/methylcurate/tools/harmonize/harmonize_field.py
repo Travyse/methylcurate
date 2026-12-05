@@ -6,9 +6,7 @@ __all__ = [
 ]
 import asyncio
 import json
-import re
 import time
-import unicodedata
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -200,48 +198,6 @@ def gather_concept_context(
         "concepts": unique_concept_labels,
     }
     return HumanReadableConceptInput.model_validate(params)
-
-
-def slugify(value, allow_unicode=False):
-    """Convert a string to a URL-safe slug.
-
-    Adapted from Django: https://github.com/django/django/blob/stable/6.0.x/django/utils/text.py#L17
-
-    Converts to ASCII if allow_unicode is False. Replaces spaces or repeated
-    dashes with single dashes. Removes characters that are not alphanumerics,
-    underscores, or hyphens. Converts to lowercase. Strips leading and
-    trailing whitespace, dashes, and underscores.
-
-    Args:
-        value: The string to slugify.
-        allow_unicode: If True, preserves Unicode characters.
-
-    Returns:
-        A URL-safe slug string.
-    """
-    value = str(value)
-    if allow_unicode:
-        value = unicodedata.normalize("NFKC", value)
-    else:
-        value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
-    value = re.sub(r"[^\w\s-]", "", value.lower())
-    return re.sub(r"[-\s]+", "-", value).strip("-_")
-
-
-# Possibly Remove this
-def create_slugified_concept_mapping(concepts: list[str]) -> dict[str, str]:
-    """Create a mapping from original concept labels to their slugified forms.
-
-    Args:
-        concepts: List of concept label strings.
-
-    Returns:
-        A dict mapping each original concept label to its slugified representation.
-    """
-    slugified_mapping = {}
-    for concept in concepts:
-        slugified_mapping[concept] = slugify(concept)
-    return slugified_mapping
 
 
 async def call_llm_structured_with_retries(messages: list[Any], config: RunnableConfig, ResultModel: Any = None, step: str | None = None) -> Any:

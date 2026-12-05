@@ -2,7 +2,6 @@ __all__ = [
     "generate_router_interpretation_examples",
     "generate_router_clarification_examples",
     "generate_geo_metadata_extraction_examples",
-    "generate_metadata_harmonization_examples",
     "generate_column_interpretation_examples",
     "generate_column_interpretation_examples_no_detection",
     "generate_general_geo_metadata_extraction_examples",
@@ -357,40 +356,6 @@ def generate_general_geo_metadata_extraction_examples(n_samples=10, is_missing=T
     )
 
     return example_input, example_response
-
-
-def generate_metadata_harmonization_examples() -> tuple[dict[str, Any], dict[str, Any]]:
-    """
-    Generates examples for metadata harmonization.
-
-    Returns:
-        tuple: A tuple containing the example input and the example agent response.
-    """
-    example_input = {
-        "concept": "tissue",
-        "unique_values": [
-            "pfc",
-            "prefrontal cortex",
-            "brain: prefrontal cortex",
-            "pre-frontal cortex",
-            "prefrontalcortex",
-        ],
-    }
-    example_agent_response = {
-        "harmonized_mapper": {
-            "prefrontal cortex": [
-                "pfc",
-                "prefrontal cortex",
-                "brain: prefrontal cortex",
-                "pre-frontal cortex",
-                "prefrontalcortex",
-            ]
-        },
-        "confidence": 0.9,
-        "needs_human_review": False,
-        "notes": ["Mapped various representations of prefrontal cortex to 'prefrontal cortex'."],
-    }
-    return example_input, example_agent_response
 
 
 def generate_column_interpretation_examples(alt=False) -> tuple[pd.DataFrame, dict[str, Any]]:

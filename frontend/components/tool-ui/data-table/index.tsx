@@ -1,4 +1,4 @@
-export { DataTable, useDataTable } from "./data-table";
+export { DataTable } from "./data-table";
 
 export { renderFormattedValue } from "./formatters";
 export {

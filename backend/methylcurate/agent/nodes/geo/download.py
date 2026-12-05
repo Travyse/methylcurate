@@ -123,13 +123,26 @@ def geo_download_node(state: GeoIngestionSubgraphState, config: RunnableConfig) 
     for supp_file in supplementary_files:
         supplementary_files_dict.update(supp_file)
 
+    soft_file_by_accession = {a.accession_code: a for a in artifacts if a.kind == "soft_file"}
     for accession_code in running_accession_codes:
         dataset_result = next((res for res in batch_result.results if res.accession == accession_code), None)
         has_succeeded = dataset_result and dataset_result.status == "success"
         current_status = "completed" if has_succeeded else "failed"
         next_status = "running" if has_succeeded else "canceled"
         other_status = "not_started" if has_succeeded else "canceled"
-        platform_metadata = get_platform_metadata(accession_code=accession_code) if has_succeeded else None
+        platform_metadata = None
+        platform_warnings = []
+        if has_succeeded:
+            soft_artifact = soft_file_by_accession.get(accession_code)
+            try:
+                platform_metadata = get_platform_metadata(
+                    accession_code=accession_code,
+                    soft_file_path=soft_artifact.path if soft_artifact is not None else None,
+                )
+            except Exception as e:
+                print(f"Could not determine platform metadata for {accession_code}: {e}")
+                platform_metadata = None
+                platform_warnings = [f"Could not determine platform metadata for {accession_code}: {e}"]
         if not has_succeeded and provenance is not None:
             provenance.emit_error_raised(
                 error_type="DownloadFailed",
@@ -153,6 +166,7 @@ def geo_download_node(state: GeoIngestionSubgraphState, config: RunnableConfig) 
             platform_metadata=platform_metadata,  # type: ignore
             supplementary_files=supplementary_files_dict.get(accession_code, []),
             download_result=next((res for res in batch_result.results if res.accession == accession_code), None),
+            warnings=platform_warnings,
         )
 
     return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef.model_validate(x) for x in return_dict["config"]["artifacts"]], artifacts)

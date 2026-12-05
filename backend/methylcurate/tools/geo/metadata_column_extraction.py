@@ -22,8 +22,6 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, cast, get_args
 
-from greenery import parse
-from greenery.rxelems import Pattern
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
@@ -264,44 +262,6 @@ async def _invoke_llm_with_retry(
             step=step,
         )
     return resolved
-
-
-async def get_all_extraction_resolutions():
-    """Retrieve all extraction resolutions across known concepts.
-
-    Returns:
-        None: Not yet implemented.
-    """
-    pass
-
-
-def has_alternation_anywhere(regex: str) -> bool:
-    """Check whether a regular expression contains alternation (``|``) at any nesting level.
-
-    Parses the regex into a ``greenery`` syntax tree and walks its subpatterns recursively.
-
-    Args:
-        regex: The regular expression string to inspect.
-
-    Returns:
-        True if any subpattern contains more than one alternative branch.
-    """
-    root = parse(regex)
-
-    def walk_pattern(p: Pattern) -> bool:
-        # This Pattern node itself is an alternation if it has >1 branch (Conc)
-        if len(p.concs) > 1:
-            return True
-
-        # Recurse into nested subpatterns inside Mults
-        for conc in p.concs:
-            for mult in conc.mults:
-                if isinstance(mult.multiplicand, Pattern):
-                    if walk_pattern(mult.multiplicand):
-                        return True
-        return False
-
-    return walk_pattern(root)
 
 
 def _get_custom_models(user_input: GEOMetadataExtractionInput):

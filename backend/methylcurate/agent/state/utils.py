@@ -42,7 +42,6 @@ from .models import (
     MainState,
     QualityControlIngestionConfig,
     QualityControlSubgraphState,
-    SubgraphHandle,
 )
 
 
@@ -189,32 +188,6 @@ def make_help_state(run_id: str, params: dict[str, Any]) -> HelpSubgraphState:
 
 
 # TODO: Later add visualizations
-
-
-def register_subgraph(
-    main_state: MainState,
-    *,
-    name: str,
-    thread_id: str,
-) -> SubgraphHandle:
-    """
-    Add a SubgraphHandle to main_state.subgraphs and return it.
-    `thread_id` should be the LangGraph checkpoint thread id you will use.
-    """
-    handle = SubgraphHandle.model_validate(
-        {
-            "name": name,
-            "thread_id": thread_id,
-            "status": "not_started",
-            "warnings": [],
-            "errors": [],
-        }
-    )
-    # store under the thread_id or name depending on your lookup preference.
-    # Storing by thread_id avoids duplicate names across runs; storing by name
-    # may be simpler to look up. Choose consistently.
-    main_state.subgraphs[thread_id] = handle
-    return handle
 
 
 def make_subgraph_state(

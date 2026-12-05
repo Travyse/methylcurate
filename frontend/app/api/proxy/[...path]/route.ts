@@ -56,7 +56,6 @@ async function handleRequest(req: NextRequest, method: string) {
     }
 
     (options as any).dispatcher = dispatcher;
-    (options as any).signal = AbortSignal.timeout(0);
 
     const upstream = await fetch(`${baseUrl}/${path}${queryString}`, options);
 
@@ -80,6 +79,7 @@ async function handleRequest(req: NextRequest, method: string) {
       headers: passthroughHeaders,
     });
   } catch (e: any) {
+    console.error("[API PROXY] upstream error", method, req.nextUrl.pathname, e?.message);
     return NextResponse.json({ error: e.message }, { status: e.status ?? 500, headers: DEBUG });
   }
 }

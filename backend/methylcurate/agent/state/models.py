@@ -9,7 +9,7 @@ from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...contracts.clocks import MethylationClocks
-from ...contracts.common import ArtifactRef, HumanReviewDecision, HumanReviewRequest, StepStatus
+from ...contracts.common import ArtifactRef, HumanReviewRequest, StepStatus
 from ...contracts.geo import Concept as GEOConcepts
 from ...contracts.geo import (
     GEODownloadResult,
@@ -113,7 +113,6 @@ class GeoDatasetState(BaseModel):
     )
 
     status: Literal["not_started", "in_progress", "failed", "completed"] = Field(default="not_started")
-    is_hidden: bool = Field(default=False)
     is_valid_dataset: bool = Field(default=True)
 
     download_result: GEODownloadResult | None = None
@@ -128,9 +127,6 @@ class GeoDatasetState(BaseModel):
     platform_metadata: GPLMetadata | None = None
     supplementary_files: list[str] | None = Field(default_factory=list)
     supplementary_data: Annotated[dict[NonEmptyStr, Literal["pending", "running", "completed", "failed"]], merge_dict] | None = None
-
-    pending_review: list[HumanReviewRequest] | None = None
-    review_history: list[HumanReviewDecision] = Field(default_factory=list)
 
     warnings: list[NonEmptyStr] = Field(default_factory=list)
     errors: list[NonEmptyStr] = Field(default_factory=list)
@@ -234,8 +230,6 @@ class HarmonizationSubgraphState(BaseModel):
 
     # per-concept states
     datasets: Annotated[dict[NonEmptyStr, HarmonizationDatasetState], merge_dict] = Field(default_factory=dict)
-    disease_group_mapping: LabelMappingSet | None = None
-    tissue_group_mapping: LabelMappingSet | None = None
 
     # optional global artifacts/logs
     warnings: list[NonEmptyStr] = Field(default_factory=list)
