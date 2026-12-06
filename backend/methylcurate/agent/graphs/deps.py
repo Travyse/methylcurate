@@ -13,6 +13,7 @@ class Deps:
     llm: Any
     provenance: ProvenanceRegistry | None = None
     token_tracker: TokenUsageTracker | None = None
+    cache_root: str | None = None
 
     def get_provenance(self, thread_id: str) -> ProvenanceLogger | None:
         if self.provenance is None:

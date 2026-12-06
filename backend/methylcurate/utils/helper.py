@@ -826,16 +826,32 @@ def _generate_harmonization_todo_id(step: str) -> str:
     """
     if step == "harmonize_disease_labels":
         return "1"
-    elif step == "harmonize_disease_group_labels":
+    elif step == "review_disease_labels":
         return "2"
-    elif step == "harmonize_tissue_labels":
+    elif step == "map_disease_group_labels":
         return "3"
-    elif step == "harmonize_tissue_group_labels":
+    elif step == "review_disease_group_labels":
         return "4"
-    elif step == "harmonize_cell_type_labels":
+    elif step == "harmonize_disease_group_labels":
         return "5"
-    elif step == "harmonize_sex_labels":
+    elif step == "harmonize_tissue_labels":
         return "6"
+    elif step == "review_tissue_labels":
+        return "7"
+    elif step == "map_tissue_group_labels":
+        return "8"
+    elif step == "review_tissue_group_labels":
+        return "9"
+    elif step == "harmonize_tissue_group_labels":
+        return "10"
+    elif step == "harmonize_cell_type_labels":
+        return "11"
+    elif step == "review_cell_type_labels":
+        return "12"
+    elif step == "harmonize_sex_labels":
+        return "13"
+    elif step == "review_sex_labels":
+        return "14"
     raise ValueError(f"Unknown harmonization step: {step}")
 
 
@@ -851,16 +867,32 @@ def _generate_harmonization_step_actions(step: str) -> list[str]:
     """
     if step == "harmonize_disease_labels":
         return ["Harmonizing", "Harmonized", "Harmonizing disease labels..."]
+    elif step == "review_disease_labels":
+        return ["Reviewed", "Reviewing", "Awaiting your review of the disease label harmonizations..."]
+    elif step == "map_disease_group_labels":
+        return ["Grouping", "Grouped", "Grouping harmonized disease labels..."]
+    elif step == "review_disease_group_labels":
+        return ["Reviewed", "Reviewing", "Awaiting your review of the disease group label harmonizations..."]
     elif step == "harmonize_disease_group_labels":
-        return ["Harmonizing", "Harmonized", "Harmonizing disease group labels..."]
+        return ["Finalizing", "Finalized", "Finalizing the disease harmonization metadata table..."]
     elif step == "harmonize_tissue_labels":
         return ["Harmonizing", "Harmonized", "Harmonizing tissue labels..."]
+    elif step == "review_tissue_labels":
+        return ["Reviewed", "Reviewing", "Awaiting your review of the tissue label harmonizations..."]
+    elif step == "map_tissue_group_labels":
+        return ["Grouping", "Grouped", "Grouping harmonized tissue labels..."]
+    elif step == "review_tissue_group_labels":
+        return ["Reviewed", "Reviewing", "Awaiting your review of the tissue group label harmonizations..."]
     elif step == "harmonize_tissue_group_labels":
-        return ["Harmonizing", "Harmonized", "Harmonizing tissue group labels..."]
+        return ["Finalizing", "Finalized", "Finalizing the tissue harmonization metadata table..."]
     elif step == "harmonize_cell_type_labels":
         return ["Harmonizing", "Harmonized", "Harmonizing cell type labels..."]
+    elif step == "review_cell_type_labels":
+        return ["Reviewed", "Reviewing", "Awaiting your review of the cell type label harmonizations..."]
     elif step == "harmonize_sex_labels":
         return ["Harmonizing", "Harmonized", "Harmonizing sex labels..."]
+    elif step == "review_sex_labels":
+        return ["Reviewed", "Reviewing", "Awaiting your review of the sex label harmonizations..."]
     raise ValueError(f"Unknown harmonization step: {step}")
 
 
@@ -879,16 +911,32 @@ def _generate_harmonization_description_default(step: str, status: str, counts: 
     if status != "Completed":
         if step == "harmonize_disease_labels":
             return "Harmonizing raw disease labels..."
-        elif step == "harmonize_disease_group_labels":
+        elif step == "review_disease_labels":
+            return "Reviewing the proposed disease label harmonizations before finalizing..."
+        elif step == "map_disease_group_labels":
             return "Finding common ancestors to harmonized disease labels..."
+        elif step == "review_disease_group_labels":
+            return "Reviewing the proposed disease group label harmonizations before finalizing..."
+        elif step == "harmonize_disease_group_labels":
+            return "Writing the finalized disease harmonization metadata table..."
         elif step == "harmonize_tissue_labels":
             return "Harmonizing raw tissue labels..."
-        elif step == "harmonize_tissue_group_labels":
+        elif step == "review_tissue_labels":
+            return "Reviewing the proposed tissue label harmonizations before finalizing..."
+        elif step == "map_tissue_group_labels":
             return "Finding common ancestors to harmonized tissue labels..."
+        elif step == "review_tissue_group_labels":
+            return "Reviewing the proposed tissue group label harmonizations before finalizing..."
+        elif step == "harmonize_tissue_group_labels":
+            return "Writing the finalized tissue harmonization metadata table..."
         elif step == "harmonize_cell_type_labels":
             return "Harmonizing raw cell type labels..."
+        elif step == "review_cell_type_labels":
+            return "Reviewing the proposed cell type label harmonizations before finalizing..."
         elif step == "harmonize_sex_labels":
             return "Harmonizing raw sex labels..."
+        elif step == "review_sex_labels":
+            return "Reviewing the proposed sex label harmonizations before finalizing..."
     else:
         return f"{counts['completed']} succeeded, {counts['failed']} failed, {counts['canceled']} canceled."
     return f"Working on {step}..."
@@ -912,11 +960,19 @@ def generate_harmonization_todo_entry(
     status = _generate_todo_status(counts, num_datasets)
     id_mapper = {
         "harmonize_disease_labels": "1",
-        "harmonize_disease_group_labels": "2",
-        "harmonize_tissue_labels": "3",
-        "harmonize_tissue_group_labels": "4",
-        "harmonize_cell_type_labels": "5",
-        "harmonize_sex_labels": "6",
+        "review_disease_labels": "2",
+        "map_disease_group_labels": "3",
+        "review_disease_group_labels": "4",
+        "harmonize_disease_group_labels": "5",
+        "harmonize_tissue_labels": "6",
+        "review_tissue_labels": "7",
+        "map_tissue_group_labels": "8",
+        "review_tissue_group_labels": "9",
+        "harmonize_tissue_group_labels": "10",
+        "harmonize_cell_type_labels": "11",
+        "review_cell_type_labels": "12",
+        "harmonize_sex_labels": "13",
+        "review_sex_labels": "14",
     }
     past_tense, present_tense, default_message = _generate_harmonization_step_actions(step)
     description_default = _generate_harmonization_description_default(step, status, counts)
@@ -948,29 +1004,53 @@ def populate_harmonization_todos(state: Any):
     # Initializate variables
     accession_codes = get_accession_codes(state)
     harmonization_disease_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "map_disease_labels_to_ontology")
+    disease_review_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "review_disease_labels")
+    map_disease_group_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "map_disease_group_labels")
+    disease_group_review_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "review_disease_group_labels")
     harmonization_disease_group_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "group_disease_labels")
     harmonize_tissue_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "map_tissue_labels_to_ontology")
+    tissue_review_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "review_tissue_labels")
+    map_tissue_group_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "map_tissue_group_labels")
+    tissue_group_review_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "review_tissue_group_labels")
     harmonize_tissue_group_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "group_tissue_labels")
     harmonize_cell_type_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "map_cell_type_labels_to_ontology")
+    cell_type_review_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "review_cell_type_labels")
     harmonize_sex_label_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "harmonize_sex_labels")
+    sex_review_counts = retrieve_status_counts(get_accession_codes(state), state.datasets, "review_sex_labels")
 
     all_count_dicts = {
         "harmonize_disease_labels": harmonization_disease_label_counts,
+        "review_disease_labels": disease_review_counts,
+        "map_disease_group_labels": map_disease_group_label_counts,
+        "review_disease_group_labels": disease_group_review_counts,
         "harmonize_disease_group_labels": harmonization_disease_group_label_counts,
         "harmonize_tissue_labels": harmonize_tissue_label_counts,
+        "review_tissue_labels": tissue_review_counts,
+        "map_tissue_group_labels": map_tissue_group_label_counts,
+        "review_tissue_group_labels": tissue_group_review_counts,
         "harmonize_tissue_group_labels": harmonize_tissue_group_label_counts,
         "harmonize_cell_type_labels": harmonize_cell_type_label_counts,
+        "review_cell_type_labels": cell_type_review_counts,
         "harmonize_sex_labels": harmonize_sex_label_counts,
+        "review_sex_labels": sex_review_counts,
     }
 
     num_datasets = len(accession_codes)
     todos = [
         generate_harmonization_todo_entry("harmonize_disease_labels", harmonization_disease_label_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("review_disease_labels", disease_review_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("map_disease_group_labels", map_disease_group_label_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("review_disease_group_labels", disease_group_review_counts, num_datasets, all_count_dicts),
         generate_harmonization_todo_entry("harmonize_disease_group_labels", harmonization_disease_group_label_counts, num_datasets, all_count_dicts),
         generate_harmonization_todo_entry("harmonize_tissue_labels", harmonize_tissue_label_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("review_tissue_labels", tissue_review_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("map_tissue_group_labels", map_tissue_group_label_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("review_tissue_group_labels", tissue_group_review_counts, num_datasets, all_count_dicts),
         generate_harmonization_todo_entry("harmonize_tissue_group_labels", harmonize_tissue_group_label_counts, num_datasets, all_count_dicts),
         generate_harmonization_todo_entry("harmonize_cell_type_labels", harmonize_cell_type_label_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("review_cell_type_labels", cell_type_review_counts, num_datasets, all_count_dicts),
         generate_harmonization_todo_entry("harmonize_sex_labels", harmonize_sex_label_counts, num_datasets, all_count_dicts),
+        generate_harmonization_todo_entry("review_sex_labels", sex_review_counts, num_datasets, all_count_dicts),
     ]
 
     return todos

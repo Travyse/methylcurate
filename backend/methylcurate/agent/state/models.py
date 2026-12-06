@@ -195,11 +195,19 @@ class HarmonizationDatasetState(BaseModel):
     steps: dict[NonEmptyStr, StepStatus] = Field(
         default_factory=lambda: {
             "map_disease_labels_to_ontology": StepStatus(),
+            "review_disease_labels": StepStatus(),
+            "map_disease_group_labels": StepStatus(),
+            "review_disease_group_labels": StepStatus(),
             "group_disease_labels": StepStatus(),
             "map_tissue_labels_to_ontology": StepStatus(),
+            "review_tissue_labels": StepStatus(),
+            "map_tissue_group_labels": StepStatus(),
+            "review_tissue_group_labels": StepStatus(),
             "group_tissue_labels": StepStatus(),
             "map_cell_type_labels_to_ontology": StepStatus(),
+            "review_cell_type_labels": StepStatus(),
             "harmonize_sex_labels": StepStatus(),
+            "review_sex_labels": StepStatus(),
         }
     )
 
@@ -218,6 +226,30 @@ class HarmonizationDatasetState(BaseModel):
     cell_type_label_mapping: LabelMappingSet | None = None
 
     sex_mapping: LabelMappingSet | None = None
+
+    @model_validator(mode="after")
+    def ensure_default_steps(self):
+        """Add any missing default steps so checkpoints from older runs stay valid."""
+        default_steps = {
+            "map_disease_labels_to_ontology",
+            "review_disease_labels",
+            "map_disease_group_labels",
+            "review_disease_group_labels",
+            "group_disease_labels",
+            "map_tissue_labels_to_ontology",
+            "review_tissue_labels",
+            "map_tissue_group_labels",
+            "review_tissue_group_labels",
+            "group_tissue_labels",
+            "map_cell_type_labels_to_ontology",
+            "review_cell_type_labels",
+            "harmonize_sex_labels",
+            "review_sex_labels",
+        }
+        for step in default_steps:
+            if step not in self.steps:
+                self.steps[step] = StepStatus()
+        return self
 
 
 class HarmonizationSubgraphState(BaseModel):

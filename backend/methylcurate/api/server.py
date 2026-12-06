@@ -145,7 +145,7 @@ async def lifespan(app: FastAPI):
     checkpointer_cm = AsyncSqliteSaver.from_conn_string(os.path.join(output_dir, "checkpoints.db"))
     checkpointer = await checkpointer_cm.__aenter__()
 
-    runner, deps = build_services_with_checkpointer(checkpointer)
+    runner, deps = build_services_with_checkpointer(checkpointer, cache_root=os.path.join(output_dir, "harmonization_decision_cache"))
 
     app.state.checkpointer_cm = checkpointer_cm
     app.state.checkpointer = checkpointer

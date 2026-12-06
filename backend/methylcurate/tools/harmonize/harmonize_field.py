@@ -2,7 +2,10 @@ __all__ = [
     "_harmonize_ontology_labels",
     "_harmonize_ontology_group_labels",
     "_harmonize_sex_labels",
+    "apply_harmonization_review_decisions",
+    "build_harmonization_review_items",
     "construct_raw_to_harmonized_label_mapping",
+    "enrich_selection_with_ontology_ids",
 ]
 import asyncio
 import json
@@ -27,9 +30,14 @@ from ...agent.llm.logged_client import (
     _schema_name,
 )
 from ...contracts.harmonize import (
+    ApprovedLabelMappingSet,
+    ApprovedMapping,
     BestGuessMapping,
+    HarmonizationReviewDecision,
+    HarmonizationReviewItem,
     HumanReadableConceptInput,
     LabelMappingSet,
+    OntologyCandidate,
     create_ontology_mapping_model,
 )
 from ...utils.error_codes import LLM_VALIDATION_FAILURE
@@ -650,6 +658,7 @@ async def _harmonize_ontology_labels(
             ontology_label_dict, dataset_context, OntologyGroupLabelMappingSetDyn, config, ontology=ontology
         )
         ontology_label_selection = LabelMappingSet.model_validate(ontology_label_selection.model_dump())
+        ontology_label_selection = enrich_selection_with_ontology_ids(ontology_label_selection, label_to_top_n_ontology)
         if provenance is not None:
             for m in ontology_label_selection.mappings:
                 if hasattr(m, "target_label"):
@@ -761,6 +770,7 @@ async def _harmonize_ontology_group_labels(
         ontology_label_dict, OntologyGroupLabelMappingSetDyn, config, ontology=ontology
     )
     ontology_label_selection = LabelMappingSet.model_validate(ontology_label_selection.model_dump())
+    ontology_label_selection = enrich_selection_with_ontology_ids(ontology_label_selection, label_to_top_n_ontology)
     if provenance is not None:
         for m in ontology_label_selection.mappings:
             if hasattr(m, "target_label"):
@@ -867,6 +877,7 @@ def construct_raw_to_harmonized_label_mapping(guessed_ontology_labels: LabelMapp
                     "ontology": "best_guess",
                     "source_label": mapping.source_label,
                     "target_label": mapping.source_label,
+                    "ontology_id": None,
                     "notes": BEST_GUESS_NOTES,
                 }
             )
@@ -881,6 +892,7 @@ def construct_raw_to_harmonized_label_mapping(guessed_ontology_labels: LabelMapp
                     "ontology": "best_guess",
                     "source_label": mapping.source_label,
                     "target_label": mapping.source_label,
+                    "ontology_id": None,
                     "notes": BEST_GUESS_NOTES,
                 }
             )
@@ -890,7 +902,176 @@ def construct_raw_to_harmonized_label_mapping(guessed_ontology_labels: LabelMapp
                     "ontology": best_guess_mapping.ontology,
                     "source_label": mapping.source_label,
                     "target_label": best_guess_mapping.target_label if hasattr(best_guess_mapping, "target_label") else mapping.source_label,
+                    "ontology_id": getattr(best_guess_mapping, "ontology_id", None),
                     "notes": best_guess_mapping.notes,
                 }
             )
     return LabelMappingSet.model_validate(fixed_harmonized_label_mapping)
+
+
+def enrich_selection_with_ontology_ids(selection: LabelMappingSet, candidates: dict[str, Any]) -> LabelMappingSet:
+    """Attach ontology identifiers to mappings whose target label came from OLS candidates.
+
+    For each mapping in the selection whose target label matches one of the OLS candidate
+    entries retrieved for its source label, the candidate's ontology identifier (obo_id) is
+    attached to the mapping. Mappings without candidates (e.g. LLM fallbacks) are left
+    unchanged.
+
+    Args:
+        selection: The label mapping set produced by ontology label selection.
+        candidates: A dict mapping source labels to lists of OLS search result entries,
+            each with keys "ontology", "id", and "label".
+
+    Returns:
+        The same label mapping set with ontology identifiers attached where available.
+    """
+    for mapping in selection.mappings:
+        if getattr(mapping, "ontology_id", None) is not None:
+            continue
+        target_label = getattr(mapping, "target_label", None)
+        if target_label is None:
+            continue
+        for entry in candidates.get(mapping.source_label, []):
+            if entry.get("label") == target_label:
+                mapping.ontology_id = entry.get("id")
+                break
+    return selection
+
+
+def build_harmonization_review_items(
+    *,
+    accession_code: str,
+    field_name: str,
+    selection: LabelMappingSet,
+    guessed: LabelMappingSet | None = None,
+    candidates: dict[str, Any] | None = None,
+) -> list[HarmonizationReviewItem]:
+    """Build the human-review items from the guess and ontology selection outputs.
+
+    Joins the human-readable guess mappings with the ontology label selections to produce
+    one review item per raw source label. Each item records the native field and value,
+    the interpreted concept, the proposed standardized term and its ontology identifier,
+    the match type (ontology match vs LLM fallback), the reasoning, and the candidate
+    ontology terms usable for overrides.
+
+    Args:
+        accession_code: The GEO accession code of the dataset being reviewed.
+        field_name: The native metadata field the raw values were extracted from.
+        selection: The ontology label selections (source concept or raw label -> ontology term).
+        guessed: The human-readable label guesses (raw label -> interpreted concept), if produced.
+        candidates: A dict mapping interpreted concepts (or raw labels) to OLS candidate entries.
+
+    Returns:
+        A list of review items, one per raw source label.
+    """
+    items: list[HarmonizationReviewItem] = []
+    selection_by_source = {m.source_label: m for m in selection.mappings}
+    if guessed is not None:
+        sources = [m.source_label for m in guessed.mappings]
+        concept_by_source = {m.source_label: (m.target_label if m.ontology != "missing" else None) for m in guessed.mappings}
+    else:
+        sources = [m.source_label for m in selection.mappings]
+        concept_by_source: dict[str, str | None] = {}
+
+    for source_label in sources:
+        concept = concept_by_source.get(source_label)
+        sel = selection_by_source.get(concept) if concept is not None else None
+        if sel is None:
+            sel = selection_by_source.get(source_label)
+        if sel is not None and hasattr(sel, "target_label") and sel.target_label is not None:
+            standardized_term = sel.target_label
+            ontology_id = getattr(sel, "ontology_id", None)
+            reasoning = sel.notes
+            mapping_ontology = sel.ontology
+        else:
+            standardized_term = source_label
+            ontology_id = None
+            reasoning = BEST_GUESS_NOTES
+            mapping_ontology = "best_guess"
+        if mapping_ontology in ("mondo", "uberon", "cl", "pato"):
+            match_type = "ontology_match"
+        elif mapping_ontology == "best_guess":
+            match_type = "llm_fallback"
+        else:
+            match_type = "missing"
+        candidate_key = concept if concept is not None else source_label
+        review_candidates = [
+            OntologyCandidate.model_validate({"label": entry.get("label"), "ontology_id": entry.get("id")})
+            for entry in (candidates or {}).get(candidate_key, [])
+        ]
+        items.append(
+            HarmonizationReviewItem(
+                accession_code=accession_code,
+                field_name=field_name,
+                source_label=source_label,
+                interpreted_concept=concept,
+                standardized_term=standardized_term,
+                ontology_id=ontology_id,
+                ontology=mapping_ontology,
+                match_type=match_type,
+                reasoning=reasoning,
+                candidates=review_candidates,
+            )
+        )
+    return items
+
+
+def apply_harmonization_review_decisions(
+    items: list[HarmonizationReviewItem],
+    decisions: list[HarmonizationReviewDecision],
+) -> ApprovedLabelMappingSet:
+    """Apply human review decisions to the proposed harmonizations.
+
+    Produces the approved mapping set for one dataset and concept. Items with an "approve"
+    decision (or without an explicit decision) keep their proposed standardized term; items
+    with an "override" decision use the reviewer's replacement term. When an override does
+    not provide an ontology identifier, the identifier is recovered from the item's
+    candidates when the replacement term matches one of them.
+
+    Args:
+        items: The proposed harmonizations presented for review.
+        decisions: The human decisions submitted for those items.
+
+    Returns:
+        The approved label mapping set, one approved mapping per review item.
+    """
+    decisions_by_key = {(d.accession_code, d.source_label): d for d in decisions}
+    approved: list[ApprovedMapping] = []
+    for item in items:
+        decision = decisions_by_key.get((item.accession_code, item.source_label))
+        if decision is not None and decision.decision == "override":
+            override_term = (decision.override_term or "").strip()
+            override_ontology_id = (decision.override_ontology_id or "").strip() or None
+            if override_ontology_id is None:
+                override_ontology_id = next(
+                    (c.ontology_id for c in item.candidates if c.label == override_term),
+                    None,
+                )
+            approved.append(
+                ApprovedMapping(
+                    source_label=item.source_label,
+                    interpreted_concept=item.interpreted_concept,
+                    standardized_term=override_term,
+                    ontology_id=override_ontology_id,
+                    ontology=item.ontology,
+                    match_type=item.match_type,
+                    reasoning=item.reasoning,
+                    review_status="overridden",
+                    reviewer_notes=decision.notes,
+                )
+            )
+        else:
+            approved.append(
+                ApprovedMapping(
+                    source_label=item.source_label,
+                    interpreted_concept=item.interpreted_concept,
+                    standardized_term=item.standardized_term,
+                    ontology_id=item.ontology_id,
+                    ontology=item.ontology,
+                    match_type=item.match_type,
+                    reasoning=item.reasoning,
+                    review_status="approved",
+                    reviewer_notes=decision.notes if decision is not None else None,
+                )
+            )
+    return ApprovedLabelMappingSet(mappings=approved)

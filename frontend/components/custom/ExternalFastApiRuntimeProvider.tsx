@@ -1,6 +1,6 @@
 "use client";
 
-import React, { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AssistantRuntimeProvider,
   RuntimeAdapterProvider,
@@ -32,6 +32,12 @@ import { safeParseSerializableProgressTracker } from "@/components/tool-ui/progr
 
 import { safeParseSerializableApprovalCard } from "@/components/tool-ui/approval-card/schema";
 import { ApprovalCard } from "@/components/tool-ui/approval-card";
+
+import { HarmonizationReview } from "@/components/tool-ui/harmonization-review";
+import {
+  safeParseSerializableHarmonizationReview,
+  safeParseHarmonizationReviewSubmission,
+} from "@/components/tool-ui/harmonization-review/schema";
 
 /* ----------------------------
  * Toolkit
@@ -115,6 +121,40 @@ export const toolkit: Toolkit = {
         </div>
       )
     }
+  },
+  harmonizationReview: {
+    type: "backend",
+    render: ({ args, toolCallId, result, addResult }) => {
+      const rawArgs = args as Record<string, unknown> | undefined;
+      const parsedArgs = safeParseSerializableHarmonizationReview({
+        ...(rawArgs ?? {}),
+        id: (rawArgs?.id as string) ?? `harmonization-review-${toolCallId}`,
+      });
+      if (!parsedArgs) return null;
+      if (result) {
+        const choice = safeParseHarmonizationReviewSubmission(result);
+        return (
+          <div>
+            <HarmonizationReview {...parsedArgs} choice={choice} />
+            <br />
+          </div>
+        );
+      }
+      return (
+        <div>
+          <HarmonizationReview
+            {...parsedArgs}
+            onSubmit={(submission) => {
+              void addResult?.({
+                action: submission.action,
+                decisions: submission.decisions,
+              });
+            }}
+          />
+          <br />
+        </div>
+      );
+    },
   },
   benchmarkProgress: {
     type: "backend",
@@ -323,6 +363,9 @@ function toThreadMessageLike(m: LCMsg): ThreadMessageLike {
     } else if (toolName === "geoSupplementaryFileSelection") {
       args = { ...m.artifact };
       result = null
+    } else if (toolName === "harmonizationReview") {
+      args = { ...m.artifact };
+      result = null;
     } else if (toolName === "requestApproval") {
       args = { ...m.artifact };
       result = null;
@@ -422,6 +465,8 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
 
       const [messages, setMessages] = useState<LCMsg[]>([]);
       const [isRunning, setIsRunning] = useState(false);
+      const messagesRef = useRef<LCMsg[]>([]);
+      messagesRef.current = messages;
 
       // ✅ reload when user switches threads in sidebar
       useEffect(() => {
@@ -516,11 +561,31 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
         const tid = init?.remoteId as string | undefined;
         if (!tid) throw new Error("No active thread");
 
+          const toolMsg = messagesRef.current.find(
+            (m) =>
+              m.type === "tool" &&
+              ((m as any).tool_call_id === options.toolCallId || (m as any).id === options.toolCallId),
+          ) as any;
+          const toolName: string =
+            toolMsg?.additional_kwargs?.name ?? toolMsg?.name ?? "geoSupplementaryFileSelection";
+
+          const optimisticByTool: Record<string, { title: string; description: string }> = {
+            geoSupplementaryFileSelection: {
+              title: "Downloading supplementary files...",
+              description: "Your selections are being processed. This may take a few moments.",
+            },
+            harmonizationReview: {
+              title: "Applying your review decisions...",
+              description: "Your approved and overridden harmonizations are being finalized. This may take a few moments.",
+            },
+          };
+          const optimistic = optimisticByTool[toolName] ?? optimisticByTool.geoSupplementaryFileSelection;
+
           let set_approval = {
             artifact: {
               id: options.toolCallId,
-              title: "Downloading supplementary files...",
-              description: "Your selections are being processed. This may take a few moments.",
+              title: optimistic.title,
+              description: optimistic.description,
               choice: "approved"
             },
             content: null,
@@ -535,12 +600,14 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
 
           const langgraphThreadId = remoteId!;
 
-          const toolName = "geoSupplementaryFileSelection";
-
           setIsRunning(true);
           try {
             const cur = await loadState(tid).catch(() => []);
-            setMessages((cur) => upsertById(cur, [set_approval as LCMsg]));
+            // The harmonization review card keeps its receipt state after
+            // addResult; other tools swap in an optimistic approval card.
+            if (toolName !== "harmonizationReview") {
+              setMessages((cur) => upsertById(cur, [set_approval as LCMsg]));
+            }
 
           const sse = await resumeRun({
             threadId: langgraphThreadId,

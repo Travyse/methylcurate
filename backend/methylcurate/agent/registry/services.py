@@ -23,7 +23,7 @@ def _make_provenance_default(output_root: str | None = None):
         return None
 
 
-def build_services_with_checkpointer(checkpointer, config_path: str | None = None) -> tuple[StreamingRunner, Deps]:
+def build_services_with_checkpointer(checkpointer, config_path: str | None = None, cache_root: str | None = None) -> tuple[StreamingRunner, Deps]:
     import os
 
     config_path = config_path or os.getenv("LLM_CONFIG_PATH")
@@ -48,7 +48,7 @@ def build_services_with_checkpointer(checkpointer, config_path: str | None = Non
         llm = LoggedLLMClient(base_llm)
     else:
         llm = base_llm
-    deps = Deps(llm=llm, provenance=provenance, token_tracker=TokenUsageTracker())  # pyright: ignore[reportArgumentType]
+    deps = Deps(llm=llm, provenance=provenance, token_tracker=TokenUsageTracker(), cache_root=cache_root)  # pyright: ignore[reportArgumentType]
 
     main_builder = build_main_graph()
     subgraph_builders = build_subgraphs()

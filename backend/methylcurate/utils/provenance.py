@@ -304,6 +304,84 @@ class ProvenanceLogger:
             step=step,
         )
 
+    def emit_harmonization_review_requested(
+        self,
+        *,
+        concept: str,
+        accession_code: str,
+        num_items: int,
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "HarmonizationReviewRequested",
+            concept=concept,
+            accession_code=accession_code,
+            num_items=num_items,
+            step=step,
+        )
+
+    def emit_harmonization_decision_applied(
+        self,
+        *,
+        concept: str,
+        accession_code: str | None,
+        source_label: str,
+        decision: str,
+        final_term: str,
+        ontology_id: str | None = None,
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "HarmonizationDecisionApplied",
+            concept=concept,
+            accession_code=accession_code,
+            source_label=source_label,
+            decision=decision,
+            final_term=final_term,
+            ontology_id=ontology_id,
+            step=step,
+        )
+
+    def emit_harmonization_decision_cache_hit(
+        self,
+        *,
+        concept: str,
+        accession_code: str,
+        model: str | None,
+        provider: str | None,
+        labels_sha256: str,
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "HarmonizationDecisionCacheHit",
+            concept=concept,
+            accession_code=accession_code,
+            model=model,
+            provider=provider,
+            labels_sha256=labels_sha256,
+            step=step,
+        )
+
+    def emit_harmonization_decision_cache_written(
+        self,
+        *,
+        concept: str,
+        accession_code: str,
+        model: str | None,
+        provider: str | None,
+        labels_sha256: str,
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "HarmonizationDecisionCacheWritten",
+            concept=concept,
+            accession_code=accession_code,
+            model=model,
+            provider=provider,
+            labels_sha256=labels_sha256,
+            step=step,
+        )
+
     def emit_validation_completed(
         self,
         *,

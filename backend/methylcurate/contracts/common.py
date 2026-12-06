@@ -33,6 +33,21 @@ Kind = Literal[
     "sex_label_harmonization",
     "cell_type_label_guessing",
     "cell_type_label_harmonization",
+    "disease_label_candidates",
+    "tissue_label_candidates",
+    "cell_type_label_candidates",
+    "disease_label_harmonization_approved",
+    "tissue_label_harmonization_approved",
+    "sex_label_harmonization_approved",
+    "cell_type_label_harmonization_approved",
+    "disease_group_label_guessing",
+    "disease_group_label_harmonization",
+    "disease_group_label_candidates",
+    "disease_group_label_harmonization_approved",
+    "tissue_group_label_guessing",
+    "tissue_group_label_harmonization",
+    "tissue_group_label_candidates",
+    "tissue_group_label_harmonization_approved",
 ]
 
 
