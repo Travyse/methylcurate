@@ -41,4 +41,11 @@ top_p: 0.9
 timeout_s: 120
 max_retries: 2
 streaming: true
-# reasoning: true              
+# reasoning: true
+
+# --- Cached column-scheme reuse ---
+# When true, a cached column-scheme JSON next to a supplementary file is
+# reused without calling the LLM, but only if it was produced by the
+# same model/provider for the same source artifact (sha256-verified).
+# Off by default: every run re-resolves schemes with its own LLM.
+reuse_column_schemes: false

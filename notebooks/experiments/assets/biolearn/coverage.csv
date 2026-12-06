@@ -1,0 +1,17 @@
+gse,source,samples,fields,nonnull
+GSE109627,SOFT reproduction (auto-scan),162,,
+GSE111629,SOFT reproduction (auto-scan),572,,
+GSE122244,not in library,0,,
+GSE125895,SOFT reproduction (auto-scan),269,sample_plate; sentrix_position; brnum; tissue region; age; Sex; race; negcontrol_pc1; negcontrol_pc2; neun_pos; snppc1,sample_plate=269; sentrix_position=269; brnum=269; tissue region=269; age=269; Sex=0; race=269; negcontrol_pc1=269; negcontrol_pc2=269; neun_pos=269; snppc1=269
+GSE134379,not in library,0,,
+GSE144858,SOFT reproduction (auto-scan),300,tissue; Sex; age; disease state; disease state2,tissue=300; Sex=0; age=300; disease state=300; disease state2=300
+GSE190540,not in library,0,,
+GSE195834,SOFT reproduction (auto-scan),78,tissue; age; Sex; pmi; repository; race; group,tissue=78; age=78; Sex=0; pmi=78; repository=78; race=78; group=78
+GSE53740,biolearn load() (curated),384,diagnosis; sex; race; age; tau_a1; tau_a2; batch; tissue,diagnosis=384; sex=285; race=384; age=380; tau_a1=384; tau_a2=384; batch=384; tissue=372
+GSE61107,SOFT reproduction (auto-scan),48,,
+GSE61380,SOFT reproduction (auto-scan),33,,
+GSE66351,SOFT reproduction (auto-scan),190,cell type; diagnosis; braak_stage; brain_region; age; Sex; donor_id; sentrix_id; sentrix_position,cell type=190; diagnosis=190; braak_stage=190; brain_region=190; age=190; Sex=0; donor_id=190; sentrix_id=190; sentrix_position=190
+GSE72774,SOFT reproduction (auto-scan),508,Sex; age; ethnicity; dnamage; plasmablast; cd8pcd28ncd45ran; cd8t; cd4t; nk; bcell; mono; gran; diseasestatus; levodopastatus; levodopaperdayincludingagonists; numberofyearsinschool; smokingstatus; packyearstotal; familyhistoryofparkinsons,Sex=0; age=508; ethnicity=508; dnamage=508; plasmablast=508; cd8pcd28ncd45ran=508; cd8t=508; cd4t=508; nk=508; bcell=508; mono=508; gran=508; diseasestatus=508; levodopastatus=508; levodopaperdayincludingagonists=508; numberofyearsinschool=508; smokingstatus=508; packyearstotal=508; familyhistoryofparkinsons=508
+GSE74193,SOFT reproduction (auto-scan),675,,
+GSE76105,SOFT reproduction (auto-scan),68,,
+GSE80970,SOFT reproduction (auto-scan),286,,

@@ -1,0 +1,79 @@
+GSM,tissue,age,Sex,pmi,repository,race,group
+GSM5851678,Normal Brain tissue,71.0,,16,Miami,White,Control
+GSM5851679,Normal Brain tissue,75.0,,14,Miami,White,Control
+GSM5851680,Normal Brain tissue,76.0,,27,Miami,White,Control
+GSM5851681,Normal Brain tissue,77.0,,14,Miami,White,Control
+GSM5851682,Normal Brain tissue,79.0,,17,Miami,White,Control
+GSM5851683,Normal Brain tissue,82.0,,14,Miami,White,Control
+GSM5851684,Normal Brain tissue,83.0,,6,Miami,White,Control
+GSM5851685,Normal Brain tissue,84.0,,15,Miami,White,Control
+GSM5851686,Normal Brain tissue,86.0,,20,Miami,White,Control
+GSM5851687,Normal Brain tissue,87.0,,13,Miami,White,Control
+GSM5851688,Normal Brain tissue,71.0,,19,Miami,White,Control
+GSM5851689,Normal Brain tissue,86.0,,25,Miami,White,Control
+GSM5851690,Parkinson's disease Affected Brain tissue,78.0,,14.83,Harvard,White,Parkinson's disease (PD)
+GSM5851691,Parkinson's disease Affected Brain tissue,73.0,,18.45,Harvard,White,Parkinson's disease (PD)
+GSM5851692,Parkinson's disease Affected Brain tissue,71.0,,12.8,Harvard,White,Parkinson's disease (PD)
+GSM5851693,Normal Brain tissue,80.0,,15.5,Harvard,Unknown,Control
+GSM5851694,Parkinson's disease Affected Brain tissue,71.0,,19.83,Harvard,White,Parkinson's disease (PD)
+GSM5851695,Normal Brain tissue,82.0,,15.7,Harvard,Unknown,Control
+GSM5851696,Parkinson's disease Affected Brain tissue,70.0,,19.58,Harvard,White,Parkinson's disease (PD)
+GSM5851697,Parkinson's disease Affected Brain tissue,85.0,,10.6,Harvard,White,Parkinson's disease (PD)
+GSM5851698,Normal Brain tissue,76.0,,18.25,Harvard,White,Control
+GSM5851699,Parkinson's disease Affected Brain tissue,79.0,,18.5,Harvard,White,Parkinson's disease (PD)
+GSM5851700,Parkinson's disease Affected Brain tissue,80.0,,15.62,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851701,Parkinson's disease Affected Brain tissue,72.0,,9.67,Harvard,White,Parkinson's disease (PD)
+GSM5851702,Parkinson's disease Affected Brain tissue,76.0,,11,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851703,Normal Brain tissue,72.0,,19.28,Harvard,Unknown,Control
+GSM5851704,Normal Brain tissue,73.0,,19.3,Harvard,Unknown,Control
+GSM5851705,Normal Brain tissue,74.0,,18.58,Harvard,Unknown,Control
+GSM5851706,Normal Brain tissue,83.0,,13,Harvard,White,Control
+GSM5851707,Parkinson's disease Affected Brain tissue,83.0,,13.95,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851708,Parkinson's disease Affected Brain tissue,72.0,,7.75,Harvard,White,Parkinson's disease (PD)
+GSM5851709,Parkinson's disease Affected Brain tissue,73.0,,20.97,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851710,Normal Brain tissue,79.0,,17.58,Harvard,Unknown,Control
+GSM5851711,Normal Brain tissue,83.0,,8.86,Harvard,White,Control
+GSM5851712,Normal Brain tissue,77.0,,20.61,Harvard,White,Control
+GSM5851713,Parkinson's disease Affected Brain tissue,74.0,,15.15,Harvard,White,Parkinson's disease (PD)
+GSM5851714,Parkinson's disease Affected Brain tissue,82.0,,18.08,Harvard,White,Parkinson's disease (PD)
+GSM5851715,Parkinson's disease Affected Brain tissue,79.0,,4.95,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851716,Parkinson's disease Affected Brain tissue,70.0,,20.92,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851717,Parkinson's disease Affected Brain tissue,79.0,,11.77,Harvard,White,Parkinson's disease (PD)
+GSM5851718,Normal Brain tissue,85.0,,20.83,Harvard,White,Control
+GSM5851719,Parkinson's disease Affected Brain tissue,71.0,,20.92,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851720,Normal Brain tissue,84.0,,18.37,Harvard,White,Control
+GSM5851721,Parkinson's disease Affected Brain tissue,74.0,,12.75,Harvard,White,Parkinson's disease (PD)
+GSM5851722,Normal Brain tissue,74.0,,20.53,Harvard,Unknown,Control
+GSM5851723,Parkinson's disease Affected Brain tissue,83.0,,17.25,Harvard,White,Parkinson's disease (PD)
+GSM5851724,Parkinson's disease Affected Brain tissue,87.0,,12.3,Harvard,White,Parkinson's disease (PD)
+GSM5851725,Parkinson's disease Affected Brain tissue,84.0,,18.92,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851726,Parkinson's disease Affected Brain tissue,78.0,,20.17,Harvard,White,Parkinson's disease (PD)
+GSM5851727,Parkinson's disease Affected Brain tissue,72.0,,6,Harvard,White,Parkinson's disease (PD)
+GSM5851728,Parkinson's disease Affected Brain tissue,70.0,,20.38,Harvard,White,Parkinson's disease (PD)
+GSM5851729,Parkinson's disease Affected Brain tissue,77.0,,11.25,Harvard,White,Parkinson's disease (PD)
+GSM5851730,Parkinson's disease Affected Brain tissue,87.0,,5.58,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851731,Parkinson's disease Affected Brain tissue,83.0,,15.03,Harvard,White,Parkinson's disease (PD)
+GSM5851732,Normal Brain tissue,79.0,,20.6,Harvard,Unknown,Control
+GSM5851733,Parkinson's disease Affected Brain tissue,84.0,,13.16,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851734,Parkinson's disease Affected Brain tissue,79.0,,8.16,Harvard,White,Parkinson's disease (PD)
+GSM5851735,Parkinson's disease Affected Brain tissue,84.0,,19.9,Harvard,White,Parkinson's disease (PD)
+GSM5851736,Normal Brain tissue,69.0,,18.65,Harvard,Unknown,Control
+GSM5851737,Parkinson's disease Affected Brain tissue,83.0,,18.3,Harvard,White,Parkinson's disease (PD)
+GSM5851738,Parkinson's disease Affected Brain tissue,73.0,,19.25,Harvard,White,Parkinson's disease (PD)
+GSM5851739,Parkinson's disease Affected Brain tissue,81.0,,13.8,Harvard,White,Parkinson's disease (PD)
+GSM5851740,Parkinson's disease Affected Brain tissue,77.0,,6.62,Harvard,White,Parkinson's disease (PD)
+GSM5851741,Normal Brain tissue,78.0,,19.18,Harvard,Unknown,Control
+GSM5851742,Parkinson's disease Affected Brain tissue,80.0,,12.83,Harvard,White,Parkinson's disease (PD)
+GSM5851743,Parkinson's disease Affected Brain tissue,87.0,,11.5,Harvard,White,Parkinson's disease (PD)
+GSM5851744,Normal Brain tissue,70.0,,17.18,Harvard,White,Control
+GSM5851745,Normal Brain tissue,72.0,,18.85,Harvard,White,Control
+GSM5851746,Normal Brain tissue,77.0,,14.55,Harvard,Unknown,Control
+GSM5851747,Normal Brain tissue,86.0,,20.33,Harvard,Unknown,Control
+GSM5851748,Parkinson's disease Affected Brain tissue,81.0,,19.17,Harvard,White,Parkinson's disease (PD)
+GSM5851749,Parkinson's disease Affected Brain tissue,74.0,,19.67,Harvard,Unknown,Parkinson's disease (PD)
+GSM5851750,Normal Brain tissue,74.0,,12.5,Harvard,White,Control
+GSM5851751,Normal Brain tissue,59.0,,26.58,Mount Sinai,Black,Control
+GSM5851752,Normal Brain tissue,79.0,,13,Mount Sinai,White,Control
+GSM5851753,Normal Brain tissue,73.0,,14.92,Mount Sinai,Asian,Control
+GSM5851754,Normal Brain tissue,74.0,,19.17,Mount Sinai,White,Control
+GSM5851755,Normal Brain tissue,83.0,,13.9,Mount Sinai,Hispanic,Control

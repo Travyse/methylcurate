@@ -38,6 +38,9 @@ class LLMConfig:
         max_retries (int): Maximum retries.
         reasoning (Optional[bool]): Enable reasoning.
         streaming (bool): Enable streaming.
+        reuse_column_schemes (bool): Reuse cached column-scheme JSON
+            artifacts when they were produced by the same model/provider
+            for the same source artifact (default False).
     """
 
     provider: Provider
@@ -61,6 +64,9 @@ class LLMConfig:
 
     # Streaming
     streaming: bool = True
+
+    # Cached column-scheme reuse (model-scoped; off by default)
+    reuse_column_schemes: bool = False
 
     @staticmethod
     def _interpolate_env(value: str) -> str:

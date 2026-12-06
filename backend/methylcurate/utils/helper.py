@@ -743,14 +743,30 @@ def write_feather(df: pd.DataFrame, path: str, index_name: str = "subject_id"):
     """
     Write a DataFrame to a Feather file with optional index column.
 
+    Wide all-float frames (e.g. formatted methylation matrices with
+    hundreds of thousands of probe columns) are converted to Arrow
+    columns directly from the underlying numpy block, which is
+    substantially faster than Arrow's per-column pandas conversion.
+    All other frames fall back to the generic pandas conversion path.
+
     Args:
         df (pd.DataFrame): The DataFrame to write.
         path (str): The file path to write the Feather file to.
         index_name (str): The name of the index column. Defaults to "subject_id".
     """
     idx_arr = pa.array(df.index.astype(str))
-    table = pa.Table.from_pandas(df, preserve_index=False)
-    table = table.add_column(0, index_name, idx_arr)
+    column_names = [str(c) for c in df.columns]
+    all_float = all(pd.api.types.is_float_dtype(t) for t in df.dtypes)
+    unique_names = len(dict.fromkeys(column_names)) == df.shape[1]
+    if column_names and all_float and unique_names:
+        vals = df.to_numpy()
+        columns: dict[str, pa.Array] = {index_name: idx_arr}
+        for j, name in enumerate(column_names):
+            columns[name] = pa.array(vals[:, j])
+        table = pa.Table.from_pydict(columns)
+    else:
+        table = pa.Table.from_pandas(df, preserve_index=False)
+        table = table.add_column(0, index_name, idx_arr)
     feather.write_feather(table, path, compression="zstd", compression_level=1)
 
 

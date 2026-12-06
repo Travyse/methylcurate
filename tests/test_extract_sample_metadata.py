@@ -70,3 +70,59 @@ class TestGetFieldCoverage:
         assert coverage.present == 3
         assert coverage.missing == 1
         assert coverage.unique_values == 2
+
+
+class TestApplyExtractionRuleGroupClamping:
+    def test_group_index_exceeding_group_count_falls_back_to_group_zero(self):
+        from methylcurate.contracts.geo import CharacteristicsExtractionRule
+        from methylcurate.tools.geo.extract_sample_level_metadata import apply_extraction_rule
+
+        rule = CharacteristicsExtractionRule(
+            field_name="characteristics_ch1",
+            pattern=r"\d+",
+            group_index=1,
+            key_name="age",
+        )
+        extracted, source = apply_extraction_rule(["age: 67 years"], rule)
+        assert extracted == "67"
+        assert source == "67 years"
+
+    def test_negative_group_index_falls_back_to_group_zero(self):
+        from methylcurate.contracts.geo import CharacteristicsExtractionRule
+        from methylcurate.tools.geo.extract_sample_level_metadata import apply_extraction_rule
+
+        rule = CharacteristicsExtractionRule(
+            field_name="characteristics_ch1",
+            pattern=r"\d+",
+            group_index=-1,
+            key_name="age",
+        )
+        extracted, _ = apply_extraction_rule(["age: 67 years"], rule)
+        assert extracted == "67"
+
+    def test_valid_capture_group_still_used(self):
+        from methylcurate.contracts.geo import CharacteristicsExtractionRule
+        from methylcurate.tools.geo.extract_sample_level_metadata import apply_extraction_rule
+
+        rule = CharacteristicsExtractionRule(
+            field_name="characteristics_ch1",
+            pattern=r"(\d+)",
+            group_index=1,
+            key_name="age",
+        )
+        extracted, source = apply_extraction_rule(["age: 67 years"], rule)
+        assert extracted == "67"
+        assert source == "67 years"
+
+    def test_non_characteristics_field_clamps_group_index(self):
+        from methylcurate.contracts.geo import OtherExtractionRule
+        from methylcurate.tools.geo.extract_sample_level_metadata import apply_extraction_rule
+
+        rule = OtherExtractionRule(
+            field_name="title",
+            pattern=r"\d+",
+            group_index=1,
+        )
+        extracted, source = apply_extraction_rule(["ALZ_NL_F_W_1264"], rule)
+        assert extracted == "1264"
+        assert source == "ALZ_NL_F_W_1264"

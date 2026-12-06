@@ -94,7 +94,10 @@ def apply_extraction_rule(field_values: list[str], rule: ExtractionRule) -> tupl
 
     Currently supports ``"regex"`` extraction rules. When the target field is
     ``characteristics_ch1``, values are parsed as key-value pairs and matched
-    against the rule's ``key_name`` before applying the regex.
+    against the rule's ``key_name`` before applying the regex. ``group_index``
+    values that are negative or exceed the number of capture groups in
+    ``pattern`` fall back to group 0 (the full match) instead of raising
+    ``IndexError``.
 
     Args:
         field_values: Raw metadata values from a GSM sample.
@@ -111,10 +114,9 @@ def apply_extraction_rule(field_values: list[str], rule: ExtractionRule) -> tupl
         pattern = rule.pattern  # type: ignore
         grp = rule.group_index  # type: ignore
         prog = re.compile(pattern, flags=re.IGNORECASE)
+        grp = max(0, min(grp, prog.groups))
         out = None
         field_name = rule.field_name
-        # if grp > prog.groups:
-        #    return [None for _ in field_values]
 
         if field_name == "characteristics_ch1":
             field_values = {  # type: ignore

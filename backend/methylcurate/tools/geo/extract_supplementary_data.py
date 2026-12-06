@@ -7,9 +7,7 @@ import gc
 import gzip
 import json
 import os
-import random
 import re
-import tempfile
 import time
 import uuid
 from datetime import UTC, datetime
@@ -17,6 +15,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.csv as pacsv
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from ollama._types import ResponseError
@@ -42,7 +42,7 @@ from ...utils.examples import (
     generate_column_interpretation_examples,
     generate_column_interpretation_examples_no_detection,
 )
-from ...utils.helper import compute_sha256, consolidate_artifacts, read_feather, write_feather
+from ...utils.helper import compute_sha256, consolidate_artifacts, write_feather
 from ...utils.memory import snapshot as mem_snap
 from ...utils.memory import trim_heap
 from ...utils.prompting import (
@@ -54,6 +54,7 @@ from .extract_sample_level_metadata import _merge_to_dataframe
 CALL_TIMEOUT = 180
 GLOBAL_RETRY_LIMIT = 5
 DETECTION_CHUNK_SIZE = 10_000
+UNEXPLAINED_RATE_THRESHOLD = 0.01
 
 
 def _check_for_cpg_probes(sample_data: pd.DataFrame) -> dict[str, bool]:
@@ -101,55 +102,84 @@ def _check_for_detection_columns(sample_data: pd.DataFrame) -> bool:
     return columns_lt_rows
 
 
+def _filter_detection_chunk(
+    chunk: pd.DataFrame,
+    beta_cols: list[str],
+    det_cols: list[str],
+    det_pat: re.Pattern | None,
+) -> np.ndarray:
+    """Apply the detection p-value filter to one probe chunk.
+
+    Args:
+        chunk: A DataFrame indexed by probe IDs with lowercased columns.
+        beta_cols: Beta-value column names.
+        det_cols: Detection p-value column names aligned to beta_cols.
+        det_pat: Compiled detection pattern (None disables filtering).
+
+    Returns:
+        An (n_samples, n_chunk_probes) float32 array of filtered values.
+    """
+    chunk_beta = chunk[beta_cols].to_numpy()
+    if det_pat and det_cols:
+        chunk_det = chunk[det_cols].to_numpy()
+        mask = np.where(np.array_equal(chunk_beta, chunk_det), 0.0, chunk_det) < 0.05
+        filtered = np.where(mask, chunk_beta, np.nan)
+    else:
+        filtered = chunk_beta
+    return np.ascontiguousarray(filtered.T, dtype=np.float32)
+
+
+def _assemble_methylation_matrix(
+    blocks: list[np.ndarray],
+    probe_names: list[str],
+    beta_cols: list[str],
+) -> pd.DataFrame:
+    """Concatenate per-chunk blocks into the final sample-x-probe matrix."""
+    mat = np.concatenate(blocks, axis=1) if blocks else np.empty((len(beta_cols), 0), np.float32)
+    methylation_df = pd.DataFrame(mat, index=pd.Index(beta_cols), columns=pd.Index(probe_names))
+    methylation_df.columns = methylation_df.columns.astype(str)
+    return methylation_df
+
+
 def _run_chunked_detection_filter(
     sample_data: pd.DataFrame,
     beta_cols: list[str],
     det_cols: list[str],
     det_pat: re.Pattern | None,
 ) -> pd.DataFrame:
+    """Filter detection p-values chunk-by-chunk and assemble in memory.
+
+    Processes the probe axis in bounded-size chunks to limit peak
+    intermediate memory, then concatenates the per-chunk float32
+    blocks with a single in-memory concatenation.
+
+    Args:
+        sample_data: A methylation DataFrame (probes as rows).
+        beta_cols: Beta-value column names.
+        det_cols: Detection p-value column names aligned to beta_cols.
+        det_pat: Compiled detection pattern (None disables filtering).
+
+    Returns:
+        A samples-x-probes DataFrame of filtered beta values.
+    """
     mem_snap("_process_detection_columns:before_chunk_loop")
     n_probes = len(sample_data)
-    chunk_paths: list[str] = []
-    probe_ids = list(sample_data.index)
+    blocks: list[np.ndarray] = []
+    probe_names: list[str] = []
 
-    os.makedirs("/app/outputs/_tmp", exist_ok=True)
-    with tempfile.TemporaryDirectory(dir="/app/outputs/_tmp") as tmpdir:
-        for chunk_start in range(0, n_probes, DETECTION_CHUNK_SIZE):
-            chunk_end = min(chunk_start + DETECTION_CHUNK_SIZE, n_probes)
-            chunk_data = sample_data.iloc[chunk_start:chunk_end]
+    for chunk_start in range(0, n_probes, DETECTION_CHUNK_SIZE):
+        chunk_end = min(chunk_start + DETECTION_CHUNK_SIZE, n_probes)
+        chunk_data = sample_data.iloc[chunk_start:chunk_end]
+        blocks.append(_filter_detection_chunk(chunk_data, beta_cols, det_cols, det_pat))
+        probe_names.extend(str(x) for x in chunk_data.index)
+        del chunk_data
 
-            chunk_beta = chunk_data[beta_cols].values
-            chunk_det = chunk_data[det_cols].values
-
-            mask = np.where(np.array_equal(chunk_beta, chunk_det), 0.0, chunk_det) < 0.05
-            filtered = np.where(mask, chunk_beta, np.nan)
-
-            chunk_probe_ids = probe_ids[chunk_start:chunk_end]
-            chunk_df = pd.DataFrame(filtered.T, index=pd.Index(beta_cols), columns=pd.Index(chunk_probe_ids))
-            chunk_df = chunk_df.astype(np.float32)
-            chunk_df.columns = chunk_df.columns.astype(str)
-
-            chunk_path = os.path.join(tmpdir, f"detection_chunk_{chunk_start}.feather")
-            write_feather(chunk_df, chunk_path)
-            chunk_paths.append(chunk_path)
-
-            del chunk_data, chunk_beta, chunk_det, mask, filtered, chunk_df
-            gc.collect()
-
-        mem_snap("_process_detection_columns:after_chunk_write")
-        del sample_data
-        gc.collect()
-        mem_snap("_process_detection_columns:after_release_sample")
-
-        chunks = [read_feather(p) for p in chunk_paths]
-        mem_snap("_process_detection_columns:after_chunk_re_read")
-        methylation_df = pd.concat(chunks, axis=1)
-        mem_snap("_process_detection_columns:after_concat")
-        del chunks
-        gc.collect()
-        methylation_df.columns = methylation_df.columns.astype(str)
-        mem_snap("_process_detection_columns:after_cleanup")
-
+    del sample_data
+    gc.collect()
+    methylation_df = _assemble_methylation_matrix(blocks, probe_names, beta_cols)
+    del blocks
+    gc.collect()
+    mem_snap("_process_detection_columns:after_assembly")
     return methylation_df
 
 
@@ -217,10 +247,14 @@ async def _process_detection_columns(
     print(f"\nTime taken to identify columns based on patterns: {pattern_matching_time_taken} seconds\n")
 
     if det_pat and det_cols:
+        start_time = datetime.now()
         score_matrix = lexical_score_matrix(beta_cols, det_cols)
         best_j = np.argmax(score_matrix, axis=1)
         mapper = {beta_cols[i]: det_cols[j] for i, j in enumerate(best_j)}
         det_cols = [mapper[beta_col] for beta_col in beta_cols]
+        end_time = datetime.now()
+        mapping_time_taken = (end_time - start_time).total_seconds()
+        print(f"\nTime taken to map beta columns to detection columns: {mapping_time_taken} seconds\n")
 
     stream = file_path is not None
 
@@ -238,15 +272,6 @@ async def _process_detection_columns(
         no_detection_time_taken = (end_time - start_time).total_seconds()
         print(f"\nTime taken to process data without detection columns: {no_detection_time_taken} seconds\n")
         return methylation_df, artifact
-
-    start_time = datetime.now()
-    score_matrix = lexical_score_matrix(beta_cols, det_cols)
-    best_j = np.argmax(score_matrix, axis=1)
-    mapper = {beta_cols[i]: det_cols[j] for i, j in enumerate(best_j)}
-    det_cols = [mapper[beta_col] for beta_col in beta_cols]
-    end_time = datetime.now()
-    mapping_time_taken = (end_time - start_time).total_seconds()
-    print(f"\nTime taken to map beta columns to detection columns: {mapping_time_taken} seconds\n")
 
     start_time = datetime.now()
     methylation_df = await asyncio.to_thread(_run_chunked_detection_filter, sample_data, beta_cols, det_cols, det_pat)
@@ -279,6 +304,93 @@ async def _stream_process_detection_columns(
     return methylation_df, artifact
 
 
+def _header_info(file_path: str, delimiter: str) -> tuple[int, list[str]]:
+    """Locate the header line of a supplementary file.
+
+    Scans the first 20 lines, skipping comment ("#") and blank lines.
+
+    Args:
+        file_path: Path to the data file (may be .gz).
+        delimiter: Field delimiter to split the header with.
+
+    Returns:
+        A tuple of (n_skip_lines, header_columns) where n_skip_lines is
+        the number of physical lines preceding the header.
+
+    Raises:
+        ValueError: If no valid header line is found.
+    """
+    open_func = gzip.open if file_path.endswith(".gz") else open
+    with open_func(file_path, "rt") as f:
+        for i, line in enumerate(f):
+            if i > 20:
+                break
+            if not line.startswith("#") and not line.strip() == "":
+                return i, line.rstrip("\r\n").split(delimiter)
+    raise ValueError("Unable to find a valid header line within the first 20 lines of the file.")
+
+
+def _stream_via_pyarrow(
+    file_path: str,
+    delimiter: str,
+    index_col_name: str,
+    stream_cols: list[str],
+    consume,
+) -> bool:
+    """Stream the file through multithreaded pyarrow CSV parsing.
+
+    Reads only the probe-ID, beta, and detection columns as float32
+    (string for the ID column), skipping leading comment lines. Any
+    parse failure (unsupported quoting, mid-file comments, non-numeric
+    junk, ...) is signaled by exception so the caller can fall back to
+    the pandas reader.
+
+    Args:
+        file_path: Path to the data file (may be .gz).
+        delimiter: Field delimiter.
+        index_col_name: Name of the probe-ID column.
+        stream_cols: Lowercased beta/detection column names to read.
+        consume: Callback invoked as consume(chunk_df, first_chunk).
+
+    Returns:
+        True when the whole file was consumed via pyarrow.
+
+    Raises:
+        Exception: Propagates any pyarrow parse/conversion failure.
+    """
+    skip_rows, header_cols = _header_info(file_path, delimiter)
+    lower_to_raw: dict[str, str] = {}
+    for c in header_cols:
+        lower_to_raw.setdefault(str(c).lower().strip(), c)
+
+    raw_id = lower_to_raw.get(str(index_col_name).lower().strip())
+    if raw_id is None:
+        raise ValueError(f"Probe-ID column {index_col_name!r} not found in the file header.")
+    raw_stream: list[str] = []
+    for c in stream_cols:
+        raw = lower_to_raw.get(str(c).lower().strip())
+        if raw is None:
+            raise ValueError(f"Required column {c!r} not found in the file header.")
+        raw_stream.append(raw)
+
+    include = [raw_id] + list(dict.fromkeys(raw_stream))
+    col_types: dict[str, pa.DataType] = {raw_id: pa.string()}
+    col_types.update({c: pa.float32() for c in raw_stream})
+
+    open_func = gzip.open if file_path.endswith(".gz") else open
+    with open_func(file_path, "rb") as fh:
+        table = pacsv.read_csv(
+            fh,
+            read_options=pacsv.ReadOptions(skip_rows=skip_rows),
+            parse_options=pacsv.ParseOptions(delimiter=delimiter),
+            convert_options=pacsv.ConvertOptions(include_columns=include, column_types=col_types),
+        )
+        for batch_idx, batch in enumerate(table.to_batches(max_chunksize=DETECTION_CHUNK_SIZE)):
+            consume(batch.to_pandas(), batch_idx == 0, coerce=False)
+            del batch
+    return True
+
+
 def _run_streamed_chunked_detection_filter(
     file_path: str,
     delimiter: str,
@@ -287,60 +399,76 @@ def _run_streamed_chunked_detection_filter(
     det_cols: list[str],
     det_pat: re.Pattern | None,
 ) -> pd.DataFrame:
-    stream_cols = beta_cols + (det_cols if det_pat else [])
-    stream_cols = list(dict.fromkeys(stream_cols))
+    """Stream a supplementary file in row-chunks and assemble the
+    filtered methylation matrix in memory.
 
-    chunk_paths: list[str] = []
+    Only the probe-ID, beta, and detection columns are read. Each chunk
+    is indexed by the probe-ID column so probe identifiers are preserved
+    as the final matrix columns, detection p-values are filtered per
+    chunk, and the per-chunk float32 blocks are concatenated with a
+    single in-memory concatenation (no temp-file round trip).
 
-    os.makedirs("/app/outputs/_tmp", exist_ok=True)
-    with tempfile.TemporaryDirectory(dir="/app/outputs/_tmp") as tmpdir:
-        reader = pd.read_csv(
-            file_path,
-            sep=delimiter,
-            comment="#",
-            chunksize=DETECTION_CHUNK_SIZE,
-        )
-        for chunk_idx, chunk in enumerate(reader):
-            if index_col_name is None and chunk_idx == 0:
-                for col in chunk.columns[:5]:
-                    matching_count = sum(1 for x in chunk[col].dropna()[:100] if isinstance(x, str) and x.lower().startswith("cg"))
-                    if matching_count / min(100, len(chunk)) > 0.8:
-                        chunk = chunk.set_index(col)
-                        chunk = chunk[~chunk.index.isna()]
-                        break
+    Parsing is attempted first with multithreaded pyarrow CSV reading;
+    on any pyarrow limitation the pandas chunked reader is used as a
+    fallback, with numeric coercion applied per chunk.
 
-            chunk.columns = [x.lower().strip() for x in chunk.columns]
-            chunk = chunk.reindex(columns=stream_cols)
+    Args:
+        file_path: Path to the data file (may be .gz).
+        delimiter: Field delimiter for the CSV file.
+        index_col_name: Name of the probe-ID column (None triggers
+            auto-detection on the first chunk).
+        beta_cols: Beta-value column names (lowercased).
+        det_cols: Detection p-value column names aligned to beta_cols
+            (lowercased).
+        det_pat: Compiled detection pattern (None disables filtering).
+
+    Returns:
+        A samples-x-probes DataFrame of filtered beta values with probe
+        IDs as columns.
+    """
+    stream_cols = list(dict.fromkeys(beta_cols + (det_cols if det_pat else [])))
+    blocks: list[np.ndarray] = []
+    probe_names: list[str] = []
+    id_name: str | None = index_col_name
+
+    def _consume(chunk: pd.DataFrame, first_chunk: bool, *, coerce: bool) -> None:
+        nonlocal id_name
+        if id_name is None and first_chunk:
+            for col in chunk.columns[:5]:
+                sample_vals = chunk[col].dropna()[:100]
+                matching_count = sum(1 for x in sample_vals if isinstance(x, str) and x.lower().startswith("cg"))
+                if matching_count / min(100, len(chunk)) > 0.8:
+                    id_name = col
+                    break
+        if id_name is not None:
+            chunk = chunk.set_index(id_name)
+            chunk = chunk[chunk.index.notna()]
+            # pandas' comment="#" handling skips mid-file comment lines;
+            # drop any that survive pyarrow parsing (which has no
+            # comment support) so both paths behave identically.
+            chunk = chunk[~chunk.index.astype(str).str.startswith("#")]
+        chunk.columns = [str(c).lower().strip() for c in chunk.columns]
+        chunk = chunk.reindex(columns=stream_cols)
+        if coerce:
             chunk = chunk.apply(pd.to_numeric, errors="coerce")
+        blocks.append(_filter_detection_chunk(chunk, beta_cols, det_cols, det_pat))
+        probe_names.extend(str(x) for x in chunk.index)
 
-            chunk_beta = chunk[beta_cols].values
+    consumed = False
+    if id_name is not None:
+        try:
+            consumed = _stream_via_pyarrow(file_path, delimiter, id_name, stream_cols, _consume)
+        except Exception:
+            blocks.clear()
+            probe_names.clear()
 
-            if det_pat and det_cols:
-                chunk_det = chunk[det_cols].values
-                mask = np.where(np.array_equal(chunk_beta, chunk_det), 0.0, chunk_det) < 0.05
-                filtered = np.where(mask, chunk_beta, np.nan)
-            else:
-                filtered = chunk_beta
+    if not consumed:
+        reader = pd.read_csv(file_path, sep=delimiter, comment="#", chunksize=DETECTION_CHUNK_SIZE)
+        for chunk_idx, chunk in enumerate(reader):
+            _consume(chunk, chunk_idx == 0, coerce=True)
 
-            chunk_df = pd.DataFrame(filtered.T, index=pd.Index(beta_cols), columns=pd.Index(chunk.index))
-            chunk_df = chunk_df.astype(np.float32)
-            chunk_df.columns = chunk_df.columns.astype(str)
-            chunk_path = os.path.join(tmpdir, f"stream_chunk_{chunk_idx}.feather")
-            write_feather(chunk_df, chunk_path)
-            chunk_paths.append(chunk_path)
-
-            del chunk, chunk_beta, filtered, chunk_df
-            if det_pat and det_cols:
-                del chunk_det
-                if "mask" in dir():
-                    del mask
-            gc.collect()
-
-        dfs = [read_feather(p) for p in chunk_paths]
-        methylation_df = pd.concat(dfs, axis=1, copy=False)
-        del dfs, chunk_paths
-        gc.collect()
-
+    methylation_df = _assemble_methylation_matrix(blocks, probe_names, beta_cols)
+    gc.collect()
     return methylation_df
 
 
@@ -568,13 +696,54 @@ def _generate_data_samples(sample_data: pd.DataFrame, seed: int = 0) -> tuple[st
     Returns:
         A tuple of (markdown_string, sampled_dataframe).
     """
-    random.seed(seed)
+    rng = np.random.default_rng(seed)
     n_cols = sample_data.shape[1]
     k = min(15, n_cols)
-    idx = np.random.choice(n_cols, size=k, replace=False)
+    idx = rng.choice(n_cols, size=k, replace=False)
     sampled_columns = sample_data.columns[idx]
     sample_data_markdown = sample_data[sampled_columns].head(5).to_markdown(index=False)
     return sample_data_markdown, sample_data[sampled_columns].copy()
+
+
+def _pattern_health(
+    beta_pattern: str | None,
+    detection_pattern: str | None,
+    columns: list[str],
+) -> dict[str, Any]:
+    """Evaluate pattern coverage over the full column list.
+
+    Computes beta/detection matches, their overlap, and the columns
+    that neither pattern explains. This replaces draw-based
+    verification, which could not distinguish expected detection
+    columns from genuinely unexplained ones.
+
+    Args:
+        beta_pattern: Beta column regex pattern (may be None).
+        detection_pattern: Detection column regex pattern (may be None).
+        columns: The full list of column names.
+
+    Returns:
+        A dict with keys "beta_matched" (set), "det_matched" (set),
+        "overlap" (set), "unexplained" (sorted list), and
+        "unexplained_rate" (float).
+    """
+    beta_matched: set[str] = set()
+    det_matched: set[str] = set()
+    if beta_pattern:
+        beta_re = re.compile(beta_pattern, re.IGNORECASE)
+        beta_matched = {c for c in columns if beta_re.search(c)}
+    if detection_pattern:
+        det_re = re.compile(detection_pattern, re.IGNORECASE)
+        det_matched = {c for c in columns if det_re.search(c)}
+    explained = beta_matched | det_matched
+    unexplained = sorted(c for c in columns if c not in explained)
+    return {
+        "beta_matched": beta_matched,
+        "det_matched": det_matched,
+        "overlap": beta_matched & det_matched,
+        "unexplained": unexplained,
+        "unexplained_rate": len(unexplained) / len(columns) if columns else 0.0,
+    }
 
 
 def _check_pattern_performance(pattern: str | None, columns: list[str]) -> tuple[set, set]:
@@ -641,6 +810,63 @@ def _check_pattern_performance_change(
     )
 
 
+def _column_scheme_artifact_ref(artifact: ArtifactRef, column_scheme_path: str) -> ArtifactRef:
+    """Build the column-scheme ArtifactRef for a JSON on disk."""
+    return ArtifactRef.model_validate(
+        {
+            "accession_code": artifact.accession_code,
+            "path": column_scheme_path,
+            "kind": "supplementary_file_methylation_data_column_scheme",
+            "sha256": compute_sha256(column_scheme_path, is_path=True),
+            "bytes": os.path.getsize(column_scheme_path),
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+    )
+
+
+def _load_cached_column_scheme(
+    scheme_path: str,
+    model: str | None,
+    provider: str | None,
+    artifact_sha256: str | None,
+) -> SampleDataResolution | None:
+    """Load a cached column scheme matching the current LLM and artifact.
+
+    Reuse is model-scoped: a cached scheme is honored only when the
+    model and provider recorded in its ``_meta`` block match the
+    current LLM configuration and the source artifact's sha256 is
+    unchanged. Returns None on any mismatch or parse failure.
+
+    Args:
+        scheme_path: Path to the cached scheme JSON.
+        model: Current LLM model name.
+        provider: Current LLM provider name.
+        artifact_sha256: sha256 of the source supplementary file (None
+            disables reuse since the source cannot be verified).
+
+    Returns:
+        A validated SampleDataResolution, or None when no valid
+        matching cache entry exists.
+    """
+    try:
+        with open(scheme_path, encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    meta = payload.get("_meta") or {}
+    if meta.get("model") != model or meta.get("provider") != provider:
+        return None
+    if meta.get("artifact_sha256") != artifact_sha256:
+        return None
+    try:
+        scheme = SampleDataResolution.model_validate({"beta_column": payload["beta_column"], "detection_column": payload["detection_column"]})
+    except (KeyError, ValidationError):
+        return None
+    if scheme.beta_column.status != "resolved":
+        return None
+    return scheme
+
+
 async def _get_column_scheme(
     artifact: ArtifactRef,
     sample_data: pd.DataFrame,
@@ -655,8 +881,15 @@ async def _get_column_scheme(
 
     Sends sampled column data to the deterministic LLM for structured
     column scheme inference.  Retries on timeout or validation errors,
-    and refines patterns across up to 3 correction attempts.  The final
-    scheme is persisted as a JSON artifact.
+    and refines patterns across up to 3 correction attempts.  Refinement
+    is triggered by full-column verification (pattern coverage, overlap,
+    and unexplained-column rate) rather than sampled-column checks.  The
+    final scheme is persisted as a JSON artifact with model provenance.
+
+    When ``reuse_column_schemes`` is enabled in the LLM config and a
+    scheme JSON produced by the same model/provider for the same
+    artifact sha256 already exists, it is reused without calling the
+    LLM (disabled by default).
 
     Args:
         artifact: Artifact reference for the sample data file.
@@ -684,6 +917,22 @@ async def _get_column_scheme(
     provenance = deps.get_provenance(config["configurable"]["thread_id"]) if deps else None
     llm_cfg = getattr(llm, "config", None)
     schema_str = _schema_name(ForcedSampleDataResolution)
+
+    if count == 0 and not messages and llm_cfg is not None and getattr(llm_cfg, "reuse_column_schemes", False):
+        column_scheme_path = os.path.splitext(artifact.path)[0] + ".json"
+        cached_scheme = _load_cached_column_scheme(
+            column_scheme_path,
+            getattr(llm_cfg, "model", None),
+            getattr(llm_cfg, "provider", None),
+            artifact.sha256,
+        )
+        if cached_scheme is not None:
+            print(
+                f"\nReusing cached column scheme for artifact {artifact.path} "
+                f"(model={getattr(llm_cfg, 'model', None)}, provider={getattr(llm_cfg, 'provider', None)})"
+            )
+            return cached_scheme, _column_scheme_artifact_ref(artifact, column_scheme_path)
+
     print(f"\nGetting column scheme for artifact {artifact.path} with accession code {artifact.accession_code}, attempt {count + 1}")
     sample_data_markdown, _ = _generate_data_samples(sample_data, seed=count)
     example_one_data_markdown, example_one_answer = generate_column_interpretation_examples()
@@ -864,14 +1113,16 @@ async def _get_column_scheme(
         raise ValueError(f"Column scheme resolution failed after {retry_limit} retries for artifact {artifact.path}")
 
     new_sample_data_markdown, new_columns = _generate_data_samples(sample_data, seed=count + 1)
+    all_columns = sample_data.columns.tolist()
+    resolved_detection_pattern = resolved.detection_column.pattern if resolved.detection_column.status == "resolved" else None
 
     if prev_beta_pattern or prev_detection_pattern:
         if _check_pattern_performance_change(
             prev_beta_pattern,  # type: ignore
             prev_detection_pattern,
             resolved.beta_column.pattern,  # type: ignore
-            resolved.detection_column.pattern if resolved.detection_column.status == "resolved" else None,
-            new_columns.columns.tolist(),
+            resolved_detection_pattern,
+            all_columns,
         ):
             count = 4
 
@@ -885,45 +1136,60 @@ async def _get_column_scheme(
             },
         )
 
-        beta_pattern = re.compile(resolved.beta_column.pattern, re.IGNORECASE)  # type: ignore
-        beta_columns = [col for col in sorted(new_columns.columns.tolist()) if beta_pattern.search(col)]
-        missing_beta_columns = [col for col in sorted(new_columns.columns.tolist()) if col not in beta_columns]
-        print(f"\n Beta pattern: {beta_pattern}")
-        print(f"\nBeta columns identified with pattern {resolved.beta_column.pattern}: {beta_columns}")
-        print(f"\nColumns that failed to match beta pattern {resolved.beta_column.pattern}: {missing_beta_columns}")
+        health = _pattern_health(resolved.beta_column.pattern, resolved_detection_pattern, all_columns)
+        beta_matched = sorted(health["beta_matched"])
+        det_matched = sorted(health["det_matched"])
+        unexplained = health["unexplained"]
+        overlap = sorted(health["overlap"])
 
-        detection_pattern = re.compile(resolved.detection_column.pattern, re.IGNORECASE) if resolved.detection_column.status == "resolved" else None  # ty: ignore[no-matching-overload]
-        detection_columns = [col for col in sorted(new_columns.columns.tolist()) if detection_pattern and detection_pattern.search(col)]
-        missing_detection_columns = [col for col in sorted(new_columns.columns.tolist()) if col not in detection_columns]
-        if detection_pattern:
-            print(f"\n Detection pattern: {detection_pattern}")
-            print(f"\nDetection columns identified with pattern {resolved.detection_column.pattern}: {detection_columns}")
-            print(f"\nColumns that failed to match detection pattern {resolved.detection_column.pattern}: {missing_detection_columns}")
+        print(f"\nBeta pattern {resolved.beta_column.pattern!r} matched {len(beta_matched)}/{len(all_columns)} columns (e.g. {beta_matched[:5]})")
+        print(f"\nDetection pattern {resolved_detection_pattern!r} matched {len(det_matched)}/{len(all_columns)} columns (e.g. {det_matched[:5]})")
+        if overlap:
+            print(f"\nWARNING: beta and detection patterns both match {len(overlap)} columns (e.g. {overlap[:5]})")
+        if unexplained:
+            print(
+                f"\n{len(unexplained)}/{len(all_columns)} columns ({health['unexplained_rate']:.1%}) match neither pattern (e.g. {unexplained[:5]})"
+            )
 
-        # Cases
-        complete_failure = len(beta_columns) == 0
-        permissive_beta = (len(missing_beta_columns) == 0) and len(detection_columns) > 0
-        double_checking_work = len(missing_beta_columns) > 0
+        # Cases: no beta coverage, patterns colliding, or genuinely
+        # unexplained columns beyond the threshold. Detection columns
+        # failing the beta pattern are expected and do not trigger a
+        # refinement on their own.
+        complete_failure = len(beta_matched) == 0
+        pattern_overlap = len(overlap) > 0
+        excessive_unexplained = health["unexplained_rate"] > UNEXPLAINED_RATE_THRESHOLD
 
-        if complete_failure or permissive_beta or double_checking_work:
+        if complete_failure or pattern_overlap or excessive_unexplained:
+            # Keep the correction prompt small: draw-based views plus a
+            # bounded sample of the unexplained columns.
+            draw_columns = new_columns.columns.tolist()
+            draw_beta = [col for col in draw_columns if col in health["beta_matched"]]
+            draw_det = [col for col in draw_columns if col in health["det_matched"]]
+            draw_not_det = [col for col in draw_columns if col not in health["det_matched"]]
+
+            if unexplained:
+                unexplained_text = ", ".join(unexplained[:15])
+                suffix = f"{len(unexplained)} of {len(all_columns)} columns in the full dataset are unexplained"
+                unexplained_text += f", and {len(unexplained) - 15} more (in total {suffix})" if len(unexplained) > 15 else f" ({suffix})"
+            else:
+                unexplained_text = "N/A, all columns were identified as being `beta_column`s or detection columns."
+
             base_prompt = generate_infer_methylation_data_column_scheme_alt_prompt(
                 model_response=json.dumps(resolved.model_dump(), indent=2, ensure_ascii=False),
                 sample_data=new_sample_data_markdown,
-                random_column=new_columns.columns.tolist()[0],
+                random_column=draw_columns[0] if draw_columns else "N/A",
                 beta_pattern=resolved.beta_column.pattern,
-                beta_columns=", ".join(beta_columns) if len(beta_columns) > 0 else "N/A, because your pattern failed to match any columns.",
-                not_beta_columns=", ".join(missing_beta_columns)
-                if len(missing_beta_columns) > 0
-                else "N/A, all columns were identified as being `beta_column`s.",
-                detection_pattern=resolved.detection_column.pattern
-                if resolved.detection_column.status == "resolved"
+                beta_columns=", ".join(draw_beta)
+                if draw_beta
+                else ("N/A, because your pattern failed to match any columns." if complete_failure else ", ".join(beta_matched[:15])),
+                not_beta_columns=unexplained_text,
+                detection_pattern=resolved_detection_pattern
+                if resolved_detection_pattern
                 else "N/A, because you don't believe there are any detection columns.",
-                detection_column=", ".join(detection_columns)
-                if len(detection_columns) > 0
+                detection_column=", ".join(draw_det if draw_det else det_matched[:15])
+                if (draw_det or det_matched)
                 else "N/A, because you don't believe there are any detection columns.",
-                not_detection_columns=", ".join(missing_detection_columns)
-                if len(missing_detection_columns) > 0
-                else "N/A, because you don't believe there are any detection columns.",
+                not_detection_columns=", ".join(draw_not_det) if draw_not_det else "N/A, because you don't believe there are any detection columns.",
                 json_schema=ForcedSampleDataResolution.model_json_schema(),
             )
             correction_message = HumanMessage(
@@ -938,22 +1204,22 @@ async def _get_column_scheme(
                 messages=messages + [agent_message, correction_message],  # type: ignore
                 count=count + 1,
                 prev_beta_pattern=resolved.beta_column.pattern,
-                prev_detection_pattern=resolved.detection_column.pattern if resolved.detection_column.status == "resolved" else None,
+                prev_detection_pattern=resolved_detection_pattern,
             )
 
     column_scheme_path = os.path.splitext(artifact.path)[0] + ".json"
+    scheme_payload = {
+        "_meta": {
+            "model": getattr(llm_cfg, "model", None) if llm_cfg else None,
+            "provider": getattr(llm_cfg, "provider", None) if llm_cfg else None,
+            "artifact_sha256": artifact.sha256,
+            "resolved_at": datetime.now(UTC).isoformat(),
+        },
+        **resolved.model_dump(),
+    }
     with open(column_scheme_path, "w", encoding="utf-8") as f:
-        json.dump(resolved.model_dump(), f, ensure_ascii=False, indent=2)
-    column_scheme_artifact = ArtifactRef.model_validate(
-        {
-            "accession_code": artifact.accession_code,
-            "path": column_scheme_path,
-            "kind": "supplementary_file_methylation_data_column_scheme",
-            "sha256": compute_sha256(column_scheme_path, is_path=True),
-            "bytes": os.path.getsize(column_scheme_path),
-            "created_at": datetime.now(UTC).isoformat(),
-        }
-    )
+        json.dump(scheme_payload, f, ensure_ascii=False, indent=2)
+    column_scheme_artifact = _column_scheme_artifact_ref(artifact, column_scheme_path)
 
     return resolved, column_scheme_artifact
 

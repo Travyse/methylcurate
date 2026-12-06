@@ -35,10 +35,21 @@ _tracker: MemoryTracker | None = None
 
 
 def init_tracker(log_path: str | None = None):
+    """Initialize the memory tracker.
+
+    RSS snapshot logging is always enabled. Allocation tracing via
+    tracemalloc is opt-in because it adds a significant per-allocation
+    overhead on hot loops; set the AAIS_TRACEMALLOC environment
+    variable to "1" (or "true") to enable it.
+
+    Args:
+        log_path (str | None): Optional path for the memory log file.
+    """
     global _tracker
     if _tracker is not None:
         _tracker.close()
-    tracemalloc.start()
+    if os.getenv("AAIS_TRACEMALLOC", "").lower() in ("1", "true", "yes"):
+        tracemalloc.start()
     _tracker = MemoryTracker(log_path)
 
 
@@ -55,7 +66,7 @@ def collect(label: str = "gc_collect") -> float | None:
 
 
 def tracemalloc_snapshot(label: str, top_n: int = 20):
-    if _tracker is None:
+    if _tracker is None or not tracemalloc.is_tracing():
         return
     snap = tracemalloc.take_snapshot()
     top = snap.statistics("lineno")

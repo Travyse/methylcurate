@@ -1,0 +1,112 @@
+{
+  "_meta": {
+    "description": "Expert-selected metadata columns per dataset for the manuscript benchmark, transcribed from manually_selected_columns.csv. Used as the gold standard key selections for the metadata retrieval comparison.",
+    "source": "/Volumes/My Passport/methylcurate/manually_selected_columns.csv",
+    "concepts": ["age", "disease", "sex", "tissue", "cell_type", "subject"],
+    "selection_format": "Each concept maps to an object with 'field' ('characteristics_ch1' or 'source_name_ch1') and 'key' (the exact characteristics_ch1 key, or null when reading source_name_ch1). A concept that is absent or null has no gold standard value (missing by expert decision). 'notes' fields are transcribed verbatim from the source CSV."
+  },
+  "GSE109627": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease state"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"}
+  },
+  "GSE111629": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease state"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"}
+  },
+  "GSE122244": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "source_name_ch1", "key": null}
+  },
+  "GSE125895": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease state (dx)"},
+    "sex": {"field": "characteristics_ch1", "key": "Sex"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue region"},
+    "subject": null,
+    "notes": "two brnum keys, so will miss the proper subject name"
+  },
+  "GSE134379": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "diagnosis"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "characteristics_ch1", "key": "brain region"},
+    "notes": "tissue may also work, more coarse though"
+  },
+  "GSE144858": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease state"},
+    "sex": {"field": "characteristics_ch1", "key": "Sex"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"}
+  },
+  "GSE190540": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease status"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "cell_type": {"field": "characteristics_ch1", "key": "tissue"},
+    "notes": "The tissue key actually describes cell type"
+  },
+  "GSE195834": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "group"},
+    "sex": {"field": "characteristics_ch1", "key": "Sex"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"}
+  },
+  "GSE53740": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "diagnosis"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"}
+  },
+  "GSE61107": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease status (1=control, 2=scz patient)"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "source_name_ch1", "key": null}
+  },
+  "GSE61380": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "diagnosis"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"},
+    "notes": "Source name also works"
+  },
+  "GSE66351": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "diagnosis"},
+    "sex": {"field": "characteristics_ch1", "key": "Sex"},
+    "tissue": {"field": "characteristics_ch1", "key": "brain_region"},
+    "cell_type": {"field": "characteristics_ch1", "key": "cell type"}
+  },
+  "GSE72774": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "diseasestatus"},
+    "sex": {"field": "characteristics_ch1", "key": "Sex"},
+    "tissue": {"field": "source_name_ch1", "key": null}
+  },
+  "GSE74193": {
+    "age": {"field": "characteristics_ch1", "key": "age (in years)"},
+    "disease": {"field": "characteristics_ch1", "key": "group"},
+    "sex": {"field": "characteristics_ch1", "key": "sex (clinical gender)"},
+    "tissue": {"field": "source_name_ch1", "key": null},
+    "subject": {"field": "characteristics_ch1", "key": "brnum (brain number, indicates unique subjects)"}
+  },
+  "GSE76105": {
+    "age": {"field": "characteristics_ch1", "key": "age"},
+    "disease": {"field": "characteristics_ch1", "key": "disease"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"}
+  },
+  "GSE80970": {
+    "age": {"field": "characteristics_ch1", "key": "age (yr)"},
+    "disease": {"field": "characteristics_ch1", "key": "disease status"},
+    "sex": {"field": "characteristics_ch1", "key": "gender"},
+    "tissue": {"field": "characteristics_ch1", "key": "tissue"},
+    "subject": {"field": "characteristics_ch1", "key": "donor id"}
+  }
+}
