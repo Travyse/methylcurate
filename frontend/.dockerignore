@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.DS_Store
+tsconfig.tsbuildinfo
+assistant-ui-docs-llm.txt
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+coverage
+*.md
+.dockerignore

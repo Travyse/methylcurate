@@ -1,4 +1,5 @@
 __all__ = [
+    "PACE_CLOCKS",
     "get_metadata_dataframe",
     "get_available_methylation_dataframe",
     "compute_age_acceleration",
@@ -22,6 +23,12 @@ from scipy import stats
 
 from ...utils.helper import PROJECT_ROOT, load_metadata_aligned_methylation_data, read_feather
 from .clock_models import CorticalAge, PCBrainAge
+
+# Clocks that estimate a pace of aging rather than an age. Their predictions are
+# rates (e.g. years of biological aging per chronological year), so absolute
+# error against chronological age is meaningless and they are excluded from the
+# benchmark accuracy metrics.
+PACE_CLOCKS = frozenset({"dunedinpace"})
 
 
 def get_extraction_protocol(accession_code: str, artifacts: list[Any]) -> Any:
@@ -165,7 +172,7 @@ def _compute_hc_metric(prediction_df, extraction_protocol, clocks, metric_fn, me
     Args:
         prediction_df: Prediction DataFrame.
         extraction_protocol: Metadata extraction protocol.
-        clocks: List of clock names (or None, which defaults to all).
+        clocks: List of clock names (or None, which defaults to none).
         metric_fn: Callable(clock_subset, clock_name) -> float.
         metric_name: Column name for the result in the output DataFrame.
 
@@ -180,6 +187,8 @@ def _compute_hc_metric(prediction_df, extraction_protocol, clocks, metric_fn, me
     if clocks is None:
         clocks = []
     for clock in clocks:
+        if clock.lower() in PACE_CLOCKS:
+            continue
         if clock not in prediction_df.columns:
             continue
         clock_subset = healthy_subset.dropna(subset=[clock.lower(), "age"])
@@ -201,7 +210,10 @@ def compute_mae(
     extraction_protocol: dict[str, Any],
     clocks: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Compute the mean absolute error (MAE) for each clock.
+    """Compute the mean absolute error (MAE) between predicted and chronological age for each clock.
+
+    Restricted to healthy control samples. Pace clocks (e.g. DunedinPACE) are
+    excluded because their predictions are rates, not ages.
 
     Args:
         prediction_df: DataFrame with predictions and metadata.
@@ -215,7 +227,7 @@ def compute_mae(
         prediction_df,
         extraction_protocol,
         clocks,
-        metric_fn=lambda clock_subset, clock: (abs(clock_subset[clock.lower() + "_accel"] - clock_subset["age"])).mean(),
+        metric_fn=lambda clock_subset, clock: (abs(clock_subset[clock.lower()] - clock_subset["age"])).mean(),
         metric_name="MAE_score",
     )
 
@@ -225,7 +237,10 @@ def compute_medae(
     extraction_protocol: dict[str, Any],
     clocks: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Compute the median absolute error (MedAE) for each clock.
+    """Compute the median absolute error (MedAE) between predicted and chronological age for each clock.
+
+    Restricted to healthy control samples. Pace clocks (e.g. DunedinPACE) are
+    excluded because their predictions are rates, not ages.
 
     Args:
         prediction_df: DataFrame with predictions and metadata.
@@ -239,7 +254,7 @@ def compute_medae(
         prediction_df,
         extraction_protocol,
         clocks,
-        metric_fn=lambda clock_subset, clock: (abs(clock_subset[clock.lower() + "_accel"] - clock_subset["age"])).median(),
+        metric_fn=lambda clock_subset, clock: (abs(clock_subset[clock.lower()] - clock_subset["age"])).median(),
         metric_name="MedAE_score",
     )
 
@@ -249,7 +264,10 @@ def compute_pearson_r(
     extraction_protocol: dict[str, Any],
     clocks: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Compute the Pearson correlation for each clock vs chronological age.
+    """Compute the Pearson correlation between predicted and chronological age for each clock.
+
+    Restricted to healthy control samples. Pace clocks (e.g. DunedinPACE) are
+    excluded for consistency with the error metrics.
 
     Args:
         prediction_df: DataFrame with predictions and metadata.
@@ -263,7 +281,7 @@ def compute_pearson_r(
         prediction_df,
         extraction_protocol,
         clocks,
-        metric_fn=lambda clock_subset, clock: stats.pearsonr(clock_subset[clock.lower() + "_accel"], clock_subset["age"])[0],
+        metric_fn=lambda clock_subset, clock: stats.pearsonr(clock_subset[clock.lower()], clock_subset["age"])[0],
         metric_name="Pearson_R_score",
     )
 

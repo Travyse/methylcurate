@@ -20,6 +20,7 @@ from ...contracts.clocks import (
 from ...contracts.common import ArtifactRef
 from ...tools.clocks.clock_cache import resolve_clock_cache_dir
 from ...tools.clocks.inference import (
+    PACE_CLOCKS,
     compute_age_acceleration,
     compute_mae,
     compute_medae,
@@ -71,6 +72,8 @@ def _get_harmonized_metadata(accession_code: str, artifacts: list[ArtifactRef]) 
                 ]
             )
             dfs.append(df)
+    if not dfs:
+        return pd.DataFrame()
     df = pd.concat(dfs, axis=0, ignore_index=True)
     return df
 
@@ -506,20 +509,22 @@ def summarize_benchmarking_results(state: BenchmarkingSubgraphState, config: Run
         pooled = pd.concat(all_healthy_predictions, ignore_index=True)
         overall_rows = []
         for clock in state.config.clock_list:
-            accel_col = f"{clock.lower()}_accel"
-            if accel_col not in pooled.columns:
+            if clock.lower() in PACE_CLOCKS:
                 continue
-            subset = pooled.dropna(subset=[accel_col, "age"])
+            pred_col = clock.lower()
+            if pred_col not in pooled.columns:
+                continue
+            subset = pooled.dropna(subset=[pred_col, "age"])
             if len(subset) < 2:
                 continue
-            errors = abs(subset[accel_col] - subset["age"])
+            errors = abs(subset[pred_col] - subset["age"])
             overall_rows.append(
                 {
                     "accession_code": "Overall",
                     "clock": clock,
                     "medae": errors.median(),
                     "mae": errors.mean(),
-                    "pearson_r": stats.pearsonr(subset[accel_col], subset["age"])[0],
+                    "pearson_r": stats.pearsonr(subset[pred_col], subset["age"])[0],
                 }
             )
         payload["rows"] = overall_rows + payload["rows"]
