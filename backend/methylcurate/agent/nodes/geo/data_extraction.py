@@ -248,7 +248,7 @@ async def merge_supplementary_file_data(state: GeoIngestionSubgraphState, config
         )
 
         return_dict["config"]["artifacts"] = consolidate_artifacts(
-            [ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], [methylation_artifact]
+            [ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], [methylation_artifact]
         )
         _emit_new_artifact_events(pre_paths, [methylation_artifact.model_dump()], config, "merge_supplementary_data")
         return_dict["main_messages"] = [update_progress_tracker(state)]
@@ -318,7 +318,9 @@ async def refine_extracted_columns(state: GeoIngestionSubgraphState, config: Run
                 "created_at": datetime.now(UTC).isoformat(),
             }
         )
-        return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], [mapper_artifact])
+        return_dict["config"]["artifacts"] = consolidate_artifacts(
+            [ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], [mapper_artifact]
+        )
         _emit_new_artifact_events(pre_paths, [mapper_artifact.model_dump()], config, "refine_extracted_columns")
         return_dict["datasets"][accession_code]["steps"]["supplementary_file_check"] = set_step_status(
             status="completed", step=return_dict["datasets"][accession_code]["steps"]["supplementary_file_check"]

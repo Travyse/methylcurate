@@ -1,6 +1,13 @@
 "use client";
 
-import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AssistantRuntimeProvider,
   RuntimeAdapterProvider,
@@ -39,6 +46,12 @@ import {
   safeParseHarmonizationReviewSubmission,
 } from "@/components/tool-ui/harmonization-review/schema";
 
+import { QCReview } from "@/components/tool-ui/qc-review";
+import {
+  safeParseSerializableQCReview,
+  safeParseQCReviewSubmission,
+} from "@/components/tool-ui/qc-review/schema";
+
 /* ----------------------------
  * Toolkit
  * ---------------------------- */
@@ -48,7 +61,13 @@ export const toolkit: Toolkit = {
     render: ({ result }) => {
       const parsed = safeParseSerializableDataTable(result);
       if (!parsed) return null;
-      return <div><br /><DataTable {...parsed} /><br /></div>;
+      return (
+        <div>
+          <br />
+          <DataTable {...parsed} />
+          <br />
+        </div>
+      );
     },
   },
   geoRetrievalProgress: {
@@ -58,11 +77,11 @@ export const toolkit: Toolkit = {
       render: (parsedResult) => (
         <div>
           <br />
-        <ToolUI id={parsedResult.id}>
-          <ToolUI.Surface>
-            <Plan {...parsedResult} />
-          </ToolUI.Surface>
-        </ToolUI>
+          <ToolUI id={parsedResult.id}>
+            <ToolUI.Surface>
+              <Plan {...parsedResult} />
+            </ToolUI.Surface>
+          </ToolUI>
         </div>
       ),
     }),
@@ -75,34 +94,44 @@ export const toolkit: Toolkit = {
         hasArgs: Boolean(args),
         hasResult: Boolean(result),
         hasAddResult: Boolean(addResult),
-      })
+      });
       const rawArgs = args as Record<string, unknown> | undefined;
       const parsedArgs = safeParseSerializableOptionList({
-        ...(rawArgs ?? {}), id: (rawArgs?.id as string) ?? `format-selection-${toolCallId}`
+        ...(rawArgs ?? {}),
+        id: (rawArgs?.id as string) ?? `format-selection-${toolCallId}`,
       });
       if (!parsedArgs) return null;
       return result ? (
         <div>
-        <br />
-        <OptionList
-          {...parsedArgs}
-          value={undefined}
-          choice={result.action === "confirm" ? result.data?.selections : undefined} />
+          <br />
+          <OptionList
+            {...parsedArgs}
+            value={undefined}
+            choice={
+              result.action === "confirm" ? result.data?.selections : undefined
+            }
+          />
         </div>
       ) : (
         <div>
-        <br />
-        <OptionList {...parsedArgs} value={undefined} onAction={(actionId, selection) => {
-          console.log("[OPtionList] onAction", { actionId, selection });
-            if (actionId === "skip") {
-              void addResult?.({ action: "skip", data: null });
-            } else if (actionId === "confirm") {
-              void addResult?.({ action: "confirm", data: { selections: selection } });
-            }
-          }}
-        />
+          <br />
+          <OptionList
+            {...parsedArgs}
+            value={undefined}
+            onAction={(actionId, selection) => {
+              console.log("[OPtionList] onAction", { actionId, selection });
+              if (actionId === "skip") {
+                void addResult?.({ action: "skip", data: null });
+              } else if (actionId === "confirm") {
+                void addResult?.({
+                  action: "confirm",
+                  data: { selections: selection },
+                });
+              }
+            }}
+          />
         </div>
-    );
+      );
     },
   },
   requestApproval: {
@@ -116,11 +145,11 @@ export const toolkit: Toolkit = {
       if (!parsedArgs) return null;
       return (
         <div>
-        <ApprovalCard {...parsedArgs} choice="approved" />
-        <br />
+          <ApprovalCard {...parsedArgs} choice="approved" />
+          <br />
         </div>
-      )
-    }
+      );
+    },
   },
   harmonizationReview: {
     type: "backend",
@@ -156,6 +185,40 @@ export const toolkit: Toolkit = {
       );
     },
   },
+  qcReview: {
+    type: "backend",
+    render: ({ args, toolCallId, result, addResult }) => {
+      const rawArgs = args as Record<string, unknown> | undefined;
+      const parsedArgs = safeParseSerializableQCReview({
+        ...(rawArgs ?? {}),
+        id: (rawArgs?.id as string) ?? `qc-review-${toolCallId}`,
+      });
+      if (!parsedArgs) return null;
+      if (result) {
+        const choice = safeParseQCReviewSubmission(result);
+        return (
+          <div>
+            <QCReview {...parsedArgs} choice={choice} />
+            <br />
+          </div>
+        );
+      }
+      return (
+        <div>
+          <QCReview
+            {...parsedArgs}
+            onSubmit={(submission) => {
+              void addResult?.({
+                action: submission.action,
+                values: submission.values,
+              });
+            }}
+          />
+          <br />
+        </div>
+      );
+    },
+  },
   benchmarkProgress: {
     type: "backend",
     render: ({ result }) => {
@@ -163,19 +226,26 @@ export const toolkit: Toolkit = {
       if (!parsed) return null;
       return (
         <div>
-        <ProgressTracker {...parsed} />
-        <br />
+          <ProgressTracker {...parsed} />
+          <br />
         </div>
       );
     },
-  }
-  
+  },
 };
 
 type LCMsg =
-  | { type: "human"; id: string; content: any; additional_kwargs?: any}
+  | { type: "human"; id: string; content: any; additional_kwargs?: any }
   | { type: "ai"; id: string; content: any; additional_kwargs?: any }
-  | { type: "tool"; id: string; content: any; artifact?: any; name?: string; tool_call_id?: string; additional_kwargs?: any };
+  | {
+      type: "tool";
+      id: string;
+      content: any;
+      artifact?: any;
+      name?: string;
+      tool_call_id?: string;
+      additional_kwargs?: any;
+    };
 
 type ThreadInfo = {
   thread_id: string;
@@ -185,14 +255,17 @@ type ThreadInfo = {
 };
 
 function apiBase() {
-  return new URL("/api/proxy", window.location.href).toString().replace(/\/$/, "");
+  return new URL("/api/proxy", window.location.href)
+    .toString()
+    .replace(/\/$/, "");
 }
-
 
 /* ----------------------------
  * SSE parsing (KEEP THIS)
  * ---------------------------- */
-async function* parseSse(res: Response): AsyncGenerator<readonly [string, any], void, unknown> {
+async function* parseSse(
+  res: Response,
+): AsyncGenerator<readonly [string, any], void, unknown> {
   if (!res.body) throw new Error("SSE response has no body");
 
   const reader = res.body.getReader();
@@ -256,27 +329,42 @@ async function listThreads(): Promise<ThreadInfo[]> {
 }
 
 async function deleteThread(threadId: string): Promise<void> {
-  const res = await fetch(`${apiBase()}/threads/${encodeURIComponent(threadId)}`, { method: "DELETE" });
+  const res = await fetch(
+    `${apiBase()}/threads/${encodeURIComponent(threadId)}`,
+    { method: "DELETE" },
+  );
   if (!res.ok) throw new Error(await res.text());
 }
 
 async function loadState(threadId: string): Promise<LCMsg[]> {
-  const res = await fetch(`${apiBase()}/threads/${encodeURIComponent(threadId)}/state`);
+  const res = await fetch(
+    `${apiBase()}/threads/${encodeURIComponent(threadId)}/state`,
+  );
   if (!res.ok) throw new Error(await res.text());
   const j = await res.json();
   return (j?.values?.messages ?? []) as LCMsg[];
 }
 
-async function streamRun(params: { threadId: string; messages: LCMsg[]; files?: Array<{ name: string; content: string }> }) {
-  const res = await fetch(`${apiBase()}/threads/${encodeURIComponent(params.threadId)}/runs/stream`, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({
-      input: { messages: params.messages, files: params.files ?? [] },
-      command: null,
-      streamMode: ["messages", "updates"],
-    }),
-  });
+async function streamRun(params: {
+  threadId: string;
+  messages: LCMsg[];
+  files?: Array<{ name: string; content: string }>;
+}) {
+  const res = await fetch(
+    `${apiBase()}/threads/${encodeURIComponent(params.threadId)}/runs/stream`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify({
+        input: { messages: params.messages, files: params.files ?? [] },
+        command: null,
+        streamMode: ["messages", "updates"],
+      }),
+    },
+  );
   if (!res.ok) throw new Error(await res.text());
   return parseSse(res);
 }
@@ -288,13 +376,23 @@ async function resumeRun(params: {
   result: any;
 }) {
   console.log("[resumeRun] called with", params);
-  const res = await fetch(`${apiBase()}/threads/${encodeURIComponent(params.threadId)}/runs/stream`, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "text/event-stream" },
-    body: JSON.stringify({
-      input: null,
-      command: { resume: { tool: { name: params.toolName, tool_call_id: params.toolCallId }, data: params.result } },
-      streamMode: ["messages", "updates"],
+  const res = await fetch(
+    `${apiBase()}/threads/${encodeURIComponent(params.threadId)}/runs/stream`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify({
+        input: null,
+        command: {
+          resume: {
+            tool: { name: params.toolName, tool_call_id: params.toolCallId },
+            data: params.result,
+          },
+        },
+        streamMode: ["messages", "updates"],
       }),
     },
   );
@@ -341,31 +439,32 @@ function upsertById(prev: LCMsg[], incoming: LCMsg[]): LCMsg[] {
 function toThreadMessageLike(m: LCMsg): ThreadMessageLike {
   if (m.type === "tool" && m.artifact) {
     const toolName = m.additional_kwargs?.name || m.name;
+    const toolCallId =
+      m.tool_call_id ?? `synthetic-${m.artifact.id ?? crypto.randomUUID()}`;
+    // Interactive tools render their receipt from the submitted result that
+    // onAddToolResult records on the ToolMessage itself; assistant-ui's
+    // external store runtime does not persist addResult results for rendering.
+    const submittedResult =
+      (m.additional_kwargs as Record<string, unknown> | undefined)
+        ?.submitted_result ?? null;
     let result;
     let args;
 
     if (toolName === "geoDatasetSummary") {
+      args = [];
       result = { ...m.artifact, data: m.artifact.data ?? m.artifact.rows };
     } else if (toolName === "geoRetrievalProgress") {
-      result = { ...m.artifact }
-    } else {
+      args = [];
       result = { ...m.artifact };
-    }
-    
-    const isInteractiveTool = toolName === "geoSupplementaryFileSelection";
-
-    if (toolName === "geoDatasetSummary") {
-      args = [];
-      result = { ...m.artifact, data: m.artifact.data ?? m.artifact.rows };
-    } else if (toolName === "geoRetrievalProgress") {
-      args = [];
-      result = { ...m.artifact }
     } else if (toolName === "geoSupplementaryFileSelection") {
       args = { ...m.artifact };
-      result = null
+      result = submittedResult;
     } else if (toolName === "harmonizationReview") {
       args = { ...m.artifact };
-      result = null;
+      result = submittedResult;
+    } else if (toolName === "qcReview") {
+      args = { ...m.artifact };
+      result = submittedResult;
     } else if (toolName === "requestApproval") {
       args = { ...m.artifact };
       result = null;
@@ -378,10 +477,12 @@ function toThreadMessageLike(m: LCMsg): ThreadMessageLike {
       id: m.id,
       role: "assistant",
       content: [
-        ...(m.content ? [{ type: "text" as const, text: String(m.content) }] : []),
+        ...(m.content
+          ? [{ type: "text" as const, text: String(m.content) }]
+          : []),
         {
           type: "tool-call",
-          toolCallId: m.tool_call_id ?? `synthetic-${m.artifact.id ?? crypto.randomUUID()}`,
+          toolCallId,
           toolName,
           args: args,
           result,
@@ -396,7 +497,9 @@ function toThreadMessageLike(m: LCMsg): ThreadMessageLike {
     typeof m.content === "string"
       ? m.content
       : Array.isArray(m.content)
-        ? m.content.map((p: any) => (p?.type === "text" ? p.text ?? "" : "")).join("")
+        ? m.content
+            .map((p: any) => (p?.type === "text" ? (p.text ?? "") : ""))
+            .join("")
         : JSON.stringify(m.content);
 
   return { id: m.id, role, content: [{ type: "text", text }] };
@@ -434,13 +537,17 @@ const remoteAdapter: any = {
   },
 };
 
-export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNode }) {
+export function ExternalFastApiRuntimeProvider({
+  children,
+}: {
+  children: ReactNode;
+}) {
   const auiTop = useAui({
     tools: Tools({ toolkit }),
     suggestions: Suggestions([
       "What can you help me with?",
       "Download GSE38608",
-    ])
+    ]),
   });
 
   const runtime = useRemoteThreadListRuntime({
@@ -449,8 +556,18 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
 
       unstable_Provider: ({ children }) => {
         // optional; ok to keep
-        const history = useMemo<ThreadHistoryAdapter>(() => ({ load: async () => ({ messages: [] }), append: async () => {} }), []);
-        return <RuntimeAdapterProvider adapters={{ history }}>{children}</RuntimeAdapterProvider>;
+        const history = useMemo<ThreadHistoryAdapter>(
+          () => ({
+            load: async () => ({ messages: [] }),
+            append: async () => {},
+          }),
+          [],
+        );
+        return (
+          <RuntimeAdapterProvider adapters={{ history }}>
+            {children}
+          </RuntimeAdapterProvider>
+        );
       },
     },
 
@@ -460,13 +577,17 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
       const item: any = aui.threadListItem();
 
       // ✅ THIS is the key: use the reactive hook if your version has it.
-      const state = typeof item.useState === "function" ? item.useState() : item.getState?.() ?? {};
+      const state =
+        typeof item.useState === "function"
+          ? item.useState()
+          : (item.getState?.() ?? {});
       const remoteId: string | null = state?.remoteId ?? null;
 
       const [messages, setMessages] = useState<LCMsg[]>([]);
       const [isRunning, setIsRunning] = useState(false);
       const messagesRef = useRef<LCMsg[]>([]);
       messagesRef.current = messages;
+      const submitInFlightRef = useRef<Set<string>>(new Set());
 
       // ✅ reload when user switches threads in sidebar
       useEffect(() => {
@@ -506,11 +627,14 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
           if (!tid) throw new Error("No active thread");
 
           const first = msg.content?.[0];
-          if (!first || first.type !== "text") throw new Error("Only text supported");
+          if (!first || first.type !== "text")
+            throw new Error("Only text supported");
           const userText = first.text ?? "";
 
           const fileEntries: Array<{ name: string; content: string }> = [];
-          const attachments = (msg as any).attachments as Array<{ file?: File; name?: string }> | undefined;
+          const attachments = (msg as any).attachments as
+            | Array<{ file?: File; name?: string }>
+            | undefined;
           if (attachments?.length) {
             const results = await Promise.all(
               attachments.map(async (att) => {
@@ -521,7 +645,10 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
                 for (let i = 0; i < bytes.length; i++) {
                   binary += String.fromCharCode(bytes[i]);
                 }
-                return { name: att.name ?? att.file.name, content: btoa(binary) };
+                return {
+                  name: att.name ?? att.file.name,
+                  content: btoa(binary),
+                };
               }),
             );
             for (const r of results) {
@@ -532,19 +659,31 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
           setIsRunning(true);
           try {
             const cur = await loadState(tid).catch(() => []);
-            const payload = [...cur, { id: crypto.randomUUID(), type: "human", content: userText } as LCMsg];
+            const payload = [
+              ...cur,
+              {
+                id: crypto.randomUUID(),
+                type: "human",
+                content: userText,
+              } as LCMsg,
+            ];
 
-            const sse = await streamRun({ threadId: tid, messages: payload, files: fileEntries });
+            const sse = await streamRun({
+              threadId: tid,
+              messages: payload,
+              files: fileEntries,
+            });
             for await (const [event, data] of sse) {
               if (event === "messages") {
                 const incoming = (data?.messages ?? []) as LCMsg[];
-                  for (const m of incoming) {
-                    if (m.type === "tool") {
-                      console.log("RAW TOOL MSG", m);
-                      console.log("CONVERTED", toThreadMessageLike(m));
-                    }
+                for (const m of incoming) {
+                  if (m.type === "tool") {
+                    console.log("RAW TOOL MSG", m);
+                    console.log("CONVERTED", toThreadMessageLike(m));
                   }
-                if (incoming.length) setMessages((cur2) => upsertById(cur2, incoming));
+                }
+                if (incoming.length)
+                  setMessages((cur2) => upsertById(cur2, incoming));
               }
               if (event === "done") break;
             }
@@ -555,38 +694,83 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
         [aui],
       );
       const onAddToolResult = useCallback(
-        async (options: { messageId: string, toolCallId: string, result: any }) => {
+        async (options: {
+          messageId: string;
+          toolCallId: string;
+          result: any;
+        }) => {
+          // Ignore duplicate submissions for the same card while one is in flight.
+          if (submitInFlightRef.current.has(options.toolCallId)) return;
+          submitInFlightRef.current.add(options.toolCallId);
 
-        const init = await aui.threadListItem().initialize();
-        const tid = init?.remoteId as string | undefined;
-        if (!tid) throw new Error("No active thread");
+          // Record the submitted result on the ToolMessage itself so the card
+          // immediately renders its receipt. This must happen before any await
+          // so the receipt shows even if the resume request later fails.
+          setMessages((prev) =>
+            prev.map((m) =>
+              (m as any).tool_call_id === options.toolCallId ||
+              (m as any).id === options.toolCallId
+                ? {
+                    ...m,
+                    additional_kwargs: {
+                      ...(m as any).additional_kwargs,
+                      submitted_result: options.result,
+                    },
+                  }
+                : m,
+            ),
+          );
+
+          const tid = remoteId;
+          if (!tid) {
+            console.error(
+              "[onAddToolResult] No active thread; cannot resume after tool result.",
+            );
+            submitInFlightRef.current.delete(options.toolCallId);
+            throw new Error("No active thread");
+          }
 
           const toolMsg = messagesRef.current.find(
             (m) =>
               m.type === "tool" &&
-              ((m as any).tool_call_id === options.toolCallId || (m as any).id === options.toolCallId),
+              ((m as any).tool_call_id === options.toolCallId ||
+                (m as any).id === options.toolCallId),
           ) as any;
           const toolName: string =
-            toolMsg?.additional_kwargs?.name ?? toolMsg?.name ?? "geoSupplementaryFileSelection";
+            toolMsg?.additional_kwargs?.name ??
+            toolMsg?.name ??
+            "geoSupplementaryFileSelection";
 
-          const optimisticByTool: Record<string, { title: string; description: string }> = {
+          const optimisticByTool: Record<
+            string,
+            { title: string; description: string }
+          > = {
             geoSupplementaryFileSelection: {
               title: "Downloading supplementary files...",
-              description: "Your selections are being processed. This may take a few moments.",
+              description:
+                "Your selections are being processed. This may take a few moments.",
             },
             harmonizationReview: {
               title: "Applying your review decisions...",
-              description: "Your approved and overridden harmonizations are being finalized. This may take a few moments.",
+              description:
+                "Your approved and overridden harmonizations are being finalized. This may take a few moments.",
+            },
+            qcReview: {
+              title: "Applying your QC parameters...",
+              description:
+                "Your quality control thresholds are being applied. This may take a few moments.",
             },
           };
-          const optimistic = optimisticByTool[toolName] ?? optimisticByTool.geoSupplementaryFileSelection;
+          const optimistic =
+            optimisticByTool[toolName] ??
+            optimisticByTool.geoSupplementaryFileSelection;
 
-          let set_approval = {
+          const set_approval = {
             artifact: {
               id: options.toolCallId,
               title: optimistic.title,
               description: optimistic.description,
-              choice: "approved"
+              choice: "approved",
             },
             content: null,
             id: options.toolCallId,
@@ -596,45 +780,61 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
               name: "requestApproval",
               created_at: new Date().toISOString(),
             },
-          }
-
-          const langgraphThreadId = remoteId!;
+          };
 
           setIsRunning(true);
           try {
             const cur = await loadState(tid).catch(() => []);
-            // The harmonization review card keeps its receipt state after
-            // addResult; other tools swap in an optimistic approval card.
-            if (toolName !== "harmonizationReview") {
+            // The harmonization review and QC review cards keep their receipt
+            // state after addResult; other tools swap in an optimistic
+            // approval card.
+            if (toolName !== "harmonizationReview" && toolName !== "qcReview") {
               setMessages((cur) => upsertById(cur, [set_approval as LCMsg]));
             }
 
-          const sse = await resumeRun({
-            threadId: langgraphThreadId,
-            toolName,
-            toolCallId: options.toolCallId,
-            result: options.result,
-          });
-          for await (const [event, data] of sse) {
-            if (event === "messages") {
-              const incoming = (data?.messages ?? []) as LCMsg[];
+            const sse = await resumeRun({
+              threadId: tid,
+              toolName,
+              toolCallId: options.toolCallId,
+              result: options.result,
+            });
+            for await (const [event, data] of sse) {
+              if (event === "messages") {
+                const incoming = (data?.messages ?? []) as LCMsg[];
                 for (const m of incoming) {
                   if (m.type === "tool") {
                     console.log("RAW TOOL MSG", m);
                     console.log("CONVERTED", toThreadMessageLike(m));
                   }
                 }
-              // if (incoming.length) setMessages((cur2) => [...cur2, ...incoming]); TODO: Check
-              if (incoming.length) setMessages((cur2) => upsertById(cur2, incoming));
+                // if (incoming.length) setMessages((cur2) => [...cur2, ...incoming]); TODO: Check
+                if (incoming.length)
+                  setMessages((cur2) => upsertById(cur2, incoming));
+              }
+              if (event === "done") break;
             }
-            if (event === "done") break;
-          }
+          } catch (e) {
+            console.error("[onAddToolResult] resume failed", e);
+            // Surface the failure in the chat instead of dying silently. The
+            // backend still holds the pending interrupt, so the user can retry
+            // by sending "continue".
+            setMessages((cur) =>
+              upsertById(cur, [
+                {
+                  id: `submit-error-${options.toolCallId}-${Date.now()}`,
+                  type: "ai",
+                  content:
+                    'Failed to submit your review — the server did not respond. Send "continue" in the chat to try again.',
+                } as LCMsg,
+              ]),
+            );
           } finally {
+            submitInFlightRef.current.delete(options.toolCallId);
             setIsRunning(false);
           }
         },
-        [remoteId]
-      )
+        [remoteId],
+      );
       const cleanedMessages = useMemo(
         () =>
           messages.filter((m) => {
@@ -643,22 +843,26 @@ export function ExternalFastApiRuntimeProvider({ children }: { children: ReactNo
               typeof m.content === "string"
                 ? m.content
                 : Array.isArray(m.content)
-                  ? m.content.map((p: any) => (p?.type === "text" ? p.text ?? "" : "")).join("")
+                  ? m.content
+                      .map((p: any) =>
+                        p?.type === "text" ? (p.text ?? "") : "",
+                      )
+                      .join("")
                   : String(m.content ?? "");
             return text.trim().length > 0;
           }),
-        [messages]
+        [messages],
       );
       return useExternalStoreRuntime({
         isRunning,
         messages: cleanedMessages,
         convertMessage: toThreadMessageLike,
         onNew,
-        onAddToolResult
+        onAddToolResult,
       });
     },
   });
-  
+
   return (
     <AssistantRuntimeProvider runtime={runtime} aui={auiTop}>
       {children}

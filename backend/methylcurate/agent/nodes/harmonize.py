@@ -5,6 +5,7 @@ __all__ = [
     "disease_group_harmonization_review_node",
     "disease_harmonization_node",
     "disease_harmonization_review_node",
+    "harmonization_summary_node",
     "higher_level_disease_mapping_node",
     "higher_level_tissue_mapping_node",
     "sex_harmonization_node",
@@ -50,6 +51,7 @@ from ...utils.helper import (
     compute_sha256,
     consolidate_artifacts,
     get_accession_codes,
+    harmonization_summary_message,
     update_harmonization_progress_tracker,
 )
 from ..graphs.deps import Deps
@@ -139,7 +141,7 @@ def _save_artifact_pair(return_dict, accession_code, guessed, harmonized, kind_p
             )
         )
     return_dict["config"]["artifacts"] = consolidate_artifacts(
-        [ArtifactRef(**a) for a in return_dict["config"]["artifacts"]],
+        [ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]],
         artifacts,
     )
     if config is not None:
@@ -191,7 +193,7 @@ def _save_approved_artifact(return_dict, accession_code, approved: ApprovedLabel
         }
     )
     return_dict["config"]["artifacts"] = consolidate_artifacts(
-        [ArtifactRef(**a) for a in return_dict["config"]["artifacts"]],
+        [ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]],
         [artifact],
     )
     if config is not None:
@@ -724,7 +726,7 @@ async def higher_level_disease_mapping_node(state: HarmonizationSubgraphState, c
                 )
         return_dict["datasets"][accession_code]["steps"]["group_disease_labels"]["status"] = "completed"
         return_dict["datasets"][accession_code]["steps"]["map_tissue_labels_to_ontology"]["status"] = "running"
-    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], artifacts)
+    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], artifacts)
     return_dict["messages"] = [update_harmonization_progress_tracker(state)]
     return_dict["main_messages"] = [update_harmonization_progress_tracker(state)]
     return Command(update=return_dict)
@@ -990,7 +992,7 @@ async def higher_level_tissue_mapping_node(state: HarmonizationSubgraphState, co
                 )
         return_dict["datasets"][accession_code]["steps"]["group_tissue_labels"]["status"] = "completed"
         return_dict["datasets"][accession_code]["steps"]["map_cell_type_labels_to_ontology"]["status"] = "running"
-    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], artifacts)
+    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], artifacts)
     return_dict["messages"] = [update_harmonization_progress_tracker(state)]
     return_dict["main_messages"] = [update_harmonization_progress_tracker(state)]
     return Command(update=return_dict)
@@ -1163,7 +1165,7 @@ async def sex_harmonization_node(state: HarmonizationSubgraphState, config: Runn
                 accession_code=accession_code,
                 step="harmonize_sex_labels",
             )
-    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], artifacts)
+    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], artifacts)
     return_dict["datasets"][accession_code]["steps"]["harmonize_sex_labels"]["status"] = "completed"
     return_dict["datasets"][accession_code]["steps"]["review_sex_labels"]["status"] = "running"
     return_dict["messages"] = [update_harmonization_progress_tracker(state)]
@@ -1297,6 +1299,24 @@ def _get_review_field_name(extraction_protocol: dict | None, protocol_key: str) 
     return protocol_key
 
 
+def _submission_matches_items(submission: HarmonizationReviewSubmission, items: list[HarmonizationReviewItem]) -> bool:
+    """Return True when at least one submitted decision targets a pending review item.
+
+    Guards against resuming a pending review with decisions from a different card
+    (e.g., a stale resubmission), which would otherwise silently default-approve
+    every pending item.
+
+    Args:
+        submission: The parsed human review submission.
+        items: The pending review items.
+
+    Returns:
+        True when any submitted decision's source label matches a pending item.
+    """
+    item_source_labels = {item.source_label for item in items}
+    return any(decision.source_label in item_source_labels for decision in submission.decisions)
+
+
 async def _harmonization_review_node_impl(
     state: HarmonizationSubgraphState,
     config: RunnableConfig,
@@ -1348,13 +1368,15 @@ async def _harmonization_review_node_impl(
     items_by_accession: dict[str, list[HarmonizationReviewItem]] = {}
     review_context_by_accession: dict[str, dict] = {}
     for accession_code in running_accession_codes:
-        try:
-            selection = _get_harmonization_results(concept, accession_code, state.config.artifacts)
-        except ValueError:
+        # Only a genuinely missing artifact cancels the review; a present-but-
+        # unloadable artifact indicates a data contract failure and must fail
+        # loudly instead of silently skipping the human review.
+        if _find_artifact_by_kind(accession_code, f"{concept}_label_harmonization", state.config.artifacts) is None:
             return_dict["datasets"][accession_code]["steps"][review_step]["status"] = "canceled"
             if next_step is not None and cfg["cancel_next_with_review"]:
                 return_dict["datasets"][accession_code]["steps"][next_step]["status"] = "canceled"
             continue
+        selection = _get_harmonization_results(concept, accession_code, state.config.artifacts)
         guessed = None
         if cfg["has_guesses"]:
             try:
@@ -1452,8 +1474,10 @@ async def _harmonization_review_node_impl(
         try:
             submission_data = selection.get("data", {}) if isinstance(selection, dict) else {}
             submission = HarmonizationReviewSubmission.model_validate(submission_data)
+            if not _submission_matches_items(submission, items):
+                raise ValueError("submitted decisions do not match any pending review items")
             break
-        except ValidationError:
+        except (ValidationError, ValueError):
             attempts += 1
             if attempts >= 3:
                 raise
@@ -1651,15 +1675,17 @@ async def _group_harmonization_review_node_impl(
         return_dict["messages"] = [update_harmonization_progress_tracker(state)]
         return_dict["main_messages"] = [update_harmonization_progress_tracker(state)]
         return Command(update=return_dict)
-    try:
-        group_selection = _get_harmonization_results(group_concept, None, state.config.artifacts)
-    except ValueError:
+    # Only a genuinely missing artifact cancels the review; a present-but-
+    # unloadable artifact indicates a data contract failure and must fail
+    # loudly instead of silently skipping the human review.
+    if _find_artifact_by_kind(None, f"{group_concept}_label_harmonization", state.config.artifacts) is None:
         for accession_code in running_accession_codes:
             return_dict["datasets"][accession_code]["steps"][review_step]["status"] = "canceled"
             return_dict["datasets"][accession_code]["steps"][finalize_step]["status"] = "canceled"
         return_dict["messages"] = [update_harmonization_progress_tracker(state)]
         return_dict["main_messages"] = [update_harmonization_progress_tracker(state)]
         return Command(update=return_dict)
+    group_selection = _get_harmonization_results(group_concept, None, state.config.artifacts)
     group_guessed = None
     try:
         group_guessed = _get_guess_results(group_concept, None, state.config.artifacts)
@@ -1722,8 +1748,10 @@ async def _group_harmonization_review_node_impl(
         try:
             submission_data = selection.get("data", {}) if isinstance(selection, dict) else {}
             submission = HarmonizationReviewSubmission.model_validate(submission_data)
+            if not _submission_matches_items(submission, items):
+                raise ValueError("submitted decisions do not match any pending review items")
             break
-        except ValidationError:
+        except (ValidationError, ValueError):
             attempts += 1
             if attempts >= 3:
                 raise
@@ -1785,3 +1813,24 @@ async def tissue_group_harmonization_review_node(state: HarmonizationSubgraphSta
         Command: A Command object containing the updates to the state after the review.
     """
     return await _group_harmonization_review_node_impl(state, config, group_concept="tissue_group")
+
+
+async def harmonization_summary_node(state: HarmonizationSubgraphState, config: RunnableConfig):
+    """
+    Emits the end-of-run harmonization summary into the conversation.
+
+    The summary reports, per concept, how many datasets were mapped, reviewed,
+    and skipped, how many mappings were approved or overridden, and where the
+    finalized metadata tables were written. The summary message has a
+    deterministic id, so re-running a completed harmonization updates the same
+    message instead of duplicating it.
+
+    Args:
+        state (HarmonizationSubgraphState): The current state of the harmonization subgraph.
+        config (RunnableConfig): The configuration for the runnable.
+
+    Returns:
+        Command: A Command with the summary message appended to the conversation.
+    """
+    message = harmonization_summary_message(state)
+    return Command(update={"messages": [message], "main_messages": [message]})

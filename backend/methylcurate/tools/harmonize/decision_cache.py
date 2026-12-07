@@ -17,7 +17,19 @@ DECISION_CACHE_DIR_NAME = "harmonization_decision_cache"
 
 
 def _default_cache_root() -> str:
-    """Return the shared decision cache root derived from the server output directory."""
+    """Return the shared decision cache root, preferring the configured cache directory.
+
+    Uses ``AAIS_CACHE_DIR`` when set (the shared persistent cache folder), so
+    decision cache entries live with the other shared caches rather than in the
+    per-run outputs. Falls back to ``AAIS_OUTPUT_DIR`` when the cache directory
+    is not configured.
+
+    Returns:
+        The default decision cache root path.
+    """
+    cache_dir = os.getenv("AAIS_CACHE_DIR")
+    if cache_dir:
+        return os.path.join(cache_dir, DECISION_CACHE_DIR_NAME)
     return os.path.join(os.getenv("AAIS_OUTPUT_DIR", "outputs"), DECISION_CACHE_DIR_NAME)
 
 

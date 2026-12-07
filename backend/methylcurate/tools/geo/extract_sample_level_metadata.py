@@ -617,7 +617,7 @@ def extract_dataset_metadata(
                     }
                 )
         return_dict["config"]["artifacts"] = consolidate_artifacts(
-            [ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], [metadata_artifact]
+            [ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], [metadata_artifact]
         )
 
     failed_parsing_info = {k: list(sorted(set(v))) for k, v in failed_parsing_info.items()}

@@ -215,6 +215,63 @@ class TestGroupReviewNode:
         assert dataset_steps["review_disease_group_labels"]["status"] == "canceled"
         assert dataset_steps["group_disease_labels"]["status"] == "canceled"
 
+    def test_wrong_card_submission_re_interrupts_then_completes(self, tmp_path):
+        """A stale resubmission of granular-review decisions must not silently
+        default-approve the group mappings; the group card is re-presented."""
+        artifacts = _write_group_artifacts(str(tmp_path))
+        state = _make_state(str(tmp_path), artifacts, running_step="review_disease_group_labels")
+        graph = _build_group_review_only_graph()
+        cfg = {"configurable": {"deps": _fake_deps(), "thread_id": "group-wrong-card-thread"}}
+
+        result = asyncio.run(graph.ainvoke(state, cfg))
+        assert "__interrupt__" in result
+        payload = result["__interrupt__"][0].value["artifact"]
+
+        # Granular-review style decisions: source labels do not match group terms.
+        stale_submission = {
+            "tool": {"name": "harmonizationReview", "tool_call_id": payload["id"]},
+            "data": {
+                "action": "submit",
+                "decisions": [
+                    {
+                        "accession_code": ACCESSION,
+                        "source_label": "breast cancer (tumor)",
+                        "decision": "approve",
+                    }
+                ],
+            },
+        }
+        re_result = asyncio.run(graph.ainvoke(Command(resume=stale_submission), cfg))
+        assert "__interrupt__" in re_result
+        re_payload = re_result["__interrupt__"][0].value["artifact"]
+        assert re_payload["id"] == payload["id"]
+        assert not (tmp_path / "harmonization" / "approved_disease_group_labels.json").exists()
+
+        correct_submission = {
+            "tool": {"name": "harmonizationReview", "tool_call_id": payload["id"]},
+            "data": {
+                "action": "submit",
+                "decisions": [
+                    {
+                        "accession_code": ACCESSION,
+                        "source_label": "breast carcinoma",
+                        "decision": "approve",
+                    },
+                    {
+                        "accession_code": ACCESSION,
+                        "source_label": "weird value",
+                        "decision": "approve",
+                    },
+                ],
+            },
+        }
+        asyncio.run(graph.ainvoke(Command(resume=correct_submission), cfg))
+        snapshot = graph.get_state(cfg)
+        dataset_steps = snapshot.values["datasets"][ACCESSION]["steps"]
+        assert dataset_steps["review_disease_group_labels"]["status"] == "completed"
+        assert dataset_steps["group_disease_labels"]["status"] == "running"
+        assert (tmp_path / "harmonization" / "approved_disease_group_labels.json").exists()
+
 
 def _write_approved_artifacts(output_root: str) -> list[ArtifactRef]:
     """Write per-accession approved granular + concept-level approved group artifacts."""
@@ -381,9 +438,10 @@ class TestGraphStructure:
             "disease_group_harmonization_review_node",
             "tissue_group_mapping_node",
             "tissue_group_harmonization_review_node",
+            "harmonization_summary_node",
         }
         assert expected_nodes.issubset(set(g.nodes.keys()))
-        assert len(g.nodes) == 14
+        assert len(g.nodes) == 15
 
     def test_default_steps_include_group_steps(self):
         dataset = HarmonizationDatasetState(accession=ACCESSION, output_dir="/tmp")

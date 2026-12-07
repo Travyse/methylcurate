@@ -296,7 +296,7 @@ class DatasetQualityControlState(BaseModel):
     accession: NonEmptyStr
     output_dir: NonEmptyStr
     status: Literal["not_started", "in_progress", "failed", "completed"] = Field(default="not_started")
-    steps: dict[NonEmptyStr, StepStatus] = Field(default_factory=lambda: {"quality_control": StepStatus()})
+    steps: dict[NonEmptyStr, StepStatus] = Field(default_factory=lambda: {"review_quality_control": StepStatus(), "quality_control": StepStatus()})
 
     data_conversion_result: PreprocessDataResult | None = None
     sample_level_qc_result: SampleLevelQCResult | None = None
@@ -310,6 +310,15 @@ class DatasetQualityControlState(BaseModel):
     @classmethod
     def validate_accessions(cls, v):
         return _validate_geo_accession(v)
+
+    @model_validator(mode="after")
+    def ensure_default_steps(self):
+        """Add any missing default steps so checkpoints from older runs stay valid."""
+        default_steps = {"review_quality_control", "quality_control"}
+        for step in default_steps:
+            if step not in self.steps:
+                self.steps[step] = StepStatus()
+        return self
 
 
 class QualityControlSubgraphState(BaseModel):

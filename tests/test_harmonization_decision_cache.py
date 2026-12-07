@@ -603,3 +603,26 @@ class TestLLMConfigFlag:
     def test_reuse_flag_can_be_disabled(self):
         config = LLMConfig(provider="ollama", model="m", reuse_harmonization_decisions=False)
         assert config.reuse_harmonization_decisions is False
+
+
+class TestDefaultCacheRoot:
+    def test_prefers_aais_cache_dir(self, monkeypatch):
+        from methylcurate.tools.harmonize.decision_cache import DECISION_CACHE_DIR_NAME, _default_cache_root
+
+        monkeypatch.setenv("AAIS_CACHE_DIR", "/custom/cache")
+        monkeypatch.setenv("AAIS_OUTPUT_DIR", "/custom/outputs")
+        assert _default_cache_root() == os.path.join("/custom/cache", DECISION_CACHE_DIR_NAME)
+
+    def test_falls_back_to_aais_output_dir(self, monkeypatch):
+        from methylcurate.tools.harmonize.decision_cache import DECISION_CACHE_DIR_NAME, _default_cache_root
+
+        monkeypatch.delenv("AAIS_CACHE_DIR", raising=False)
+        monkeypatch.setenv("AAIS_OUTPUT_DIR", "/custom/outputs")
+        assert _default_cache_root() == os.path.join("/custom/outputs", DECISION_CACHE_DIR_NAME)
+
+    def test_defaults_when_unconfigured(self, monkeypatch):
+        from methylcurate.tools.harmonize.decision_cache import DECISION_CACHE_DIR_NAME, _default_cache_root
+
+        monkeypatch.delenv("AAIS_CACHE_DIR", raising=False)
+        monkeypatch.delenv("AAIS_OUTPUT_DIR", raising=False)
+        assert _default_cache_root() == os.path.join("outputs", DECISION_CACHE_DIR_NAME)

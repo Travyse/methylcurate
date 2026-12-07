@@ -1253,7 +1253,9 @@ def _finalize_formatted_artifact(
         }
     )
 
-    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], [methylation_artifact])
+    return_dict["config"]["artifacts"] = consolidate_artifacts(
+        [ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], [methylation_artifact]
+    )
     return_dict["datasets"][accession_code]["supplementary_data"][artifact.sha256] = "running"
 
     deps_init = config["configurable"].get("deps")

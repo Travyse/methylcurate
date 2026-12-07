@@ -6,6 +6,10 @@
 #   export QC_CONFIG_PATH=./qc_config.yml
 #
 # All fields are optional — unset fields use the built-in defaults listed below.
+#
+# These values pre-fill the interactive QC parameter review card that is shown
+# before quality control runs. You can accept them as-is or adjust each
+# threshold in the review. Each value must be a number between 0.0 and 1.0.
 
 # --- Thresholds ---
 #

@@ -198,7 +198,9 @@ async def extract_metadata_schema(state: GeoIngestionSubgraphState, config: Runn
     )
     return_dict["main_messages"] = [update_progress_tracker(state)]
     return_dict["messages"] = [update_progress_tracker(state)]
-    return_dict["config"]["artifacts"] = consolidate_artifacts([ArtifactRef(**a) for a in return_dict["config"]["artifacts"]], [artifact])
+    return_dict["config"]["artifacts"] = consolidate_artifacts(
+        [ArtifactRef.model_validate(a) for a in return_dict["config"]["artifacts"]], [artifact]
+    )
     return Command(update=return_dict)
 
 

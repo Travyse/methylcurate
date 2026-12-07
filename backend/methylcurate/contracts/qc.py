@@ -1,11 +1,35 @@
-__all__ = []
+__all__ = [
+    "CpGLevelQCInput",
+    "CpGLevelQCResult",
+    "DNAmQCInput",
+    "DNAmQCResult",
+    "ImputationInput",
+    "InterarrayCorrelationQCInput",
+    "InterarrayCorrelationQCResult",
+    "KNNImputerModelInput",
+    "PreprocessClippingInput",
+    "PreprocessDataInput",
+    "PreprocessDataResult",
+    "QC_REVIEW_FIELD_SPECS",
+    "QC_REVIEW_FIELD_SPEC_BY_KEY",
+    "QCReviewField",
+    "QCReviewFieldKey",
+    "QCReviewFieldSpec",
+    "QCReviewSubmission",
+    "QCReviewValue",
+    "QcConfig",
+    "SampleLevelQCInput",
+    "SampleLevelQCResult",
+    "SimpleImputerModelInput",
+    "build_qc_review_fields",
+]
 
 import os
 import re
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..utils.helper import NonEmptyStr
 
@@ -268,3 +292,175 @@ class QcConfig(BaseModel):
         interpolated = {k: cls._interpolate_value(v) for k, v in raw.items() if k in known_fields}
 
         return cls(**interpolated)
+
+
+# ----------------------------
+# QC Parameter Review (HITL)
+# ----------------------------
+
+QCReviewFieldKey = Literal[
+    "dnam_cutoff",
+    "sample_level_missing_cutoff",
+    "cpg_level_missing_cutoff",
+    "correlation_cutoff",
+]
+
+
+class QCReviewFieldSpec(BaseModel):
+    """
+    Static definition of one reviewable QC parameter field.
+
+    Attributes:
+        - key: The parameter key, matching the qc_config.yml field names.
+        - label: Human-readable short label shown on the review card.
+        - description: Explanation of what the parameter controls.
+        - min: Minimum allowed value (inclusive).
+        - max: Maximum allowed value (inclusive).
+        - step: Suggested increment for numeric inputs.
+    """
+
+    key: QCReviewFieldKey
+    label: NonEmptyStr
+    description: str
+    min: float
+    max: float
+    step: float
+
+
+QC_REVIEW_FIELD_SPECS: tuple[QCReviewFieldSpec, ...] = (
+    QCReviewFieldSpec(
+        key="dnam_cutoff",
+        label="Minimum DNAm value",
+        description="Minimum allowed DNAm value per sample. Samples with maximum DNAm below this value are removed.",
+        min=0.0,
+        max=1.0,
+        step=0.01,
+    ),
+    QCReviewFieldSpec(
+        key="sample_level_missing_cutoff",
+        label="Sample-level missingness cutoff",
+        description="Maximum allowed fraction of missing values per sample. Samples exceeding this are removed.",
+        min=0.0,
+        max=1.0,
+        step=0.01,
+    ),
+    QCReviewFieldSpec(
+        key="cpg_level_missing_cutoff",
+        label="CpG-level missingness cutoff",
+        description="Maximum allowed fraction of missing values per CpG site. CpG sites exceeding this are removed before imputation.",
+        min=0.0,
+        max=1.0,
+        step=0.01,
+    ),
+    QCReviewFieldSpec(
+        key="correlation_cutoff",
+        label="Inter-array correlation cutoff",
+        description="Minimum allowed mean inter-array correlation per sample. Samples below this threshold are removed.",
+        min=0.0,
+        max=1.0,
+        step=0.01,
+    ),
+)
+
+QC_REVIEW_FIELD_SPEC_BY_KEY: dict[str, QCReviewFieldSpec] = {spec.key: spec for spec in QC_REVIEW_FIELD_SPECS}
+
+
+class QCReviewField(BaseModel):
+    """
+    One typed parameter field rendered on the QC review card.
+
+    Attributes:
+        - key: The parameter key, matching the qc_config.yml field names.
+        - label: Human-readable short label shown on the review card.
+        - description: Explanation of what the parameter controls.
+        - value: The default value pre-filled from the QC configuration.
+        - min: Minimum allowed value (inclusive).
+        - max: Maximum allowed value (inclusive).
+        - step: Suggested increment for numeric inputs.
+    """
+
+    key: QCReviewFieldKey
+    label: NonEmptyStr
+    description: str
+    value: float
+    min: float
+    max: float
+    step: float | None = None
+
+    @model_validator(mode="after")
+    def validate_value_in_bounds(self):
+        """Ensure the pre-filled value lies within the field's bounds."""
+        if not (self.min <= self.value <= self.max):
+            raise ValueError(f"value for {self.key} must be between {self.min} and {self.max}")
+        return self
+
+
+class QCReviewValue(BaseModel):
+    """
+    One submitted QC parameter value from the human review.
+
+    Attributes:
+        - key: The parameter key the value applies to.
+        - value: The submitted value, enforced against the field's bounds.
+    """
+
+    key: QCReviewFieldKey
+    value: float
+
+    @model_validator(mode="after")
+    def validate_value_in_bounds(self):
+        """Ensure the submitted value lies within the field spec's bounds."""
+        spec = QC_REVIEW_FIELD_SPEC_BY_KEY[self.key]
+        if not (spec.min <= self.value <= spec.max):
+            raise ValueError(f"value for {self.key} must be between {spec.min} and {spec.max}")
+        return self
+
+
+class QCReviewSubmission(BaseModel):
+    """
+    The validated human submission for the QC parameter review.
+
+    Attributes:
+        - action: The review action, always "submit".
+        - values: One value per QC parameter field, each bounds-checked.
+    """
+
+    action: Literal["submit"] = "submit"
+    values: list[QCReviewValue] = Field(..., description="Submitted values for each QC parameter")
+
+    @model_validator(mode="after")
+    def validate_one_value_per_field(self):
+        """Ensure exactly one value is submitted for each QC parameter field."""
+        expected = {spec.key for spec in QC_REVIEW_FIELD_SPECS}
+        keys = [value.key for value in self.values]
+        if len(keys) != len(expected) or set(keys) != expected:
+            raise ValueError(f"must submit exactly one value for each QC parameter: {sorted(expected)}")
+        return self
+
+
+def build_qc_review_fields(
+    *,
+    dnam_cutoff: float,
+    sample_level_missing_cutoff: float,
+    cpg_level_missing_cutoff: float,
+    correlation_cutoff: float,
+) -> list[QCReviewField]:
+    """
+    Build the review card fields with the given default values.
+
+    Args:
+        dnam_cutoff: Default minimum allowed DNAm value per sample.
+        sample_level_missing_cutoff: Default maximum missing fraction per sample.
+        cpg_level_missing_cutoff: Default maximum missing fraction per CpG site.
+        correlation_cutoff: Default minimum mean inter-array correlation per sample.
+
+    Returns:
+        One QCReviewField per QC parameter spec, in spec order.
+    """
+    defaults = {
+        "dnam_cutoff": dnam_cutoff,
+        "sample_level_missing_cutoff": sample_level_missing_cutoff,
+        "cpg_level_missing_cutoff": cpg_level_missing_cutoff,
+        "correlation_cutoff": correlation_cutoff,
+    }
+    return [QCReviewField(**spec.model_dump(), value=defaults[spec.key]) for spec in QC_REVIEW_FIELD_SPECS]

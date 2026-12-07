@@ -3,7 +3,7 @@ __all__ = ["build_quality_control_graph"]
 from langgraph.graph.state import END, START, StateGraph
 
 from ...utils.helper import get_accession_codes
-from ..nodes.qc import quality_control_node, quality_control_summarization_node
+from ..nodes.qc import quality_control_node, quality_control_review_node, quality_control_summarization_node
 from ..state.models import QualityControlSubgraphState
 
 
@@ -38,11 +38,13 @@ def build_quality_control_graph() -> StateGraph:
     g = StateGraph(QualityControlSubgraphState)
 
     # Add nodes
+    g.add_node("quality_control_review", quality_control_review_node)
     g.add_node("quality_control_execution", quality_control_node)
     g.add_node("quality_control_summarization", quality_control_summarization_node)
 
     # Add edges
-    g.add_edge(START, "quality_control_execution")
+    g.add_edge(START, "quality_control_review")
+    g.add_edge("quality_control_review", "quality_control_execution")
     g.add_conditional_edges(
         "quality_control_execution",
         route_quality_control_execution,

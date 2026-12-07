@@ -382,6 +382,34 @@ class ProvenanceLogger:
             step=step,
         )
 
+    def emit_qc_review_requested(
+        self,
+        *,
+        accession_code: str | None,
+        num_fields: int,
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "QCReviewRequested",
+            accession_code=accession_code,
+            num_fields=num_fields,
+            step=step,
+        )
+
+    def emit_qc_parameters_applied(
+        self,
+        *,
+        accession_code: str | None,
+        parameters: dict[str, float],
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "QCParametersApplied",
+            accession_code=accession_code,
+            parameters=parameters,
+            step=step,
+        )
+
     def emit_validation_completed(
         self,
         *,

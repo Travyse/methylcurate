@@ -1,4 +1,4 @@
-__all__ = ["quality_control_node"]
+__all__ = ["quality_control_node", "quality_control_review_node"]
 
 import hashlib
 import os
@@ -6,18 +6,22 @@ from datetime import UTC, datetime
 
 from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
+from pydantic import ValidationError
 
 from ...contracts.qc import (
     CpGLevelQCInput,
     DNAmQCInput,
     InterarrayCorrelationQCInput,
     PreprocessDataInput,
+    QCReviewSubmission,
     SampleLevelQCInput,
+    build_qc_review_fields,
 )
 from ...tools.qc.data_type_conversion import detect_data_type
 from ...tools.qc.workflow import run_all_qc
 from ...utils.helper import (
+    check_step_completion,
     consolidate_artifacts,
     get_accession_codes,
     load_metadata_aligned_methylation_data,
@@ -25,6 +29,7 @@ from ...utils.helper import (
     read_feather,
 )
 from ...utils.logging import setup_logger
+from ..graphs.deps import Deps
 from ..state.models import QualityControlSubgraphState
 
 
@@ -74,6 +79,177 @@ def _get_interarray_correlation_qc_input_or_default(state: QualityControlSubgrap
     if state.interarray_correlation_qc_input is not None:
         return state.interarray_correlation_qc_input
     return InterarrayCorrelationQCInput()
+
+
+QC_REVIEW_TITLE = "Quality Control Parameter Review"
+QC_REVIEW_DESCRIPTION = (
+    "Review the QC thresholds before quality control runs. Values are pre-filled from "
+    "your QC configuration; adjust any threshold or submit them as-is."
+)
+QC_REVIEW_INTERRUPT_CONTENT = (
+    "I am ready to run quality control on the dataset(s) below. Please review the "
+    "QC parameters before processing begins. You can accept the pre-filled values "
+    "or provide your own."
+)
+
+
+def _build_qc_review_id(state: QualityControlSubgraphState, accession_codes: list[str]) -> str:
+    """Build a deterministic review card id stable across interrupt and resume.
+
+    Args:
+        state: The current state of the quality control subgraph.
+        accession_codes: The accession codes covered by the review.
+
+    Returns:
+        A deterministic SHA-256 hash identifying the review card.
+    """
+    m = hashlib.sha256()
+    m.update(state.run_id.encode("utf-8"))
+    m.update(b"quality_control")
+    for accession_code in sorted(accession_codes):
+        m.update(accession_code.encode("utf-8"))
+    return m.hexdigest()
+
+
+def _apply_qc_review_values(state: QualityControlSubgraphState, submission: QCReviewSubmission) -> tuple:
+    """Merge the reviewed threshold values into the QC input contracts.
+
+    Existing input contracts (e.g. imputation settings from the QC configuration)
+    are preserved; only the reviewed thresholds are overwritten.
+
+    Args:
+        state: The current state of the quality control subgraph.
+        submission: The validated human review submission.
+
+    Returns:
+        A tuple of the updated (dnam, sample_level, cpg_level, interarray) QC inputs.
+    """
+    values_by_key = {value.key: value.value for value in submission.values}
+    dnam_qc_input = (state.dnam_qc_input or DNAmQCInput()).model_copy(update={"dnam_cutoff": values_by_key["dnam_cutoff"]})
+    sample_level_qc_input = (state.sample_level_qc_input or SampleLevelQCInput()).model_copy(
+        update={"missing_cutoff": values_by_key["sample_level_missing_cutoff"]}
+    )
+    cpg_level_qc_input = (state.cpg_level_qc_input or CpGLevelQCInput()).model_copy(
+        update={"missing_cutoff": values_by_key["cpg_level_missing_cutoff"]}
+    )
+    interarray_correlation_qc_input = (state.interarray_correlation_qc_input or InterarrayCorrelationQCInput()).model_copy(
+        update={"correlation_cutoff": values_by_key["correlation_cutoff"]}
+    )
+    return dnam_qc_input, sample_level_qc_input, cpg_level_qc_input, interarray_correlation_qc_input
+
+
+async def quality_control_review_node(state: QualityControlSubgraphState, config: RunnableConfig) -> Command:
+    """
+    Pauses for human review of the QC parameters before quality control runs.
+
+    Builds a typed review card with one numeric field per QC threshold, pre-filled
+    with defaults resolved from the QC configuration (or built-in defaults), and
+    interrupts so the user can accept or adjust the values. On resume, the
+    submitted values are validated against the QC review contract, merged into
+    the QC input contracts in state, and the workflow continues to quality control
+    execution.
+
+    Args:
+        state (QualityControlSubgraphState): The current state of the quality control subgraph
+        config (RunnableConfig): The configuration for the runnable, carrying the deps
+
+    Returns:
+        Command: A Command object containing the updates to the state after the review.
+    """
+    accession_codes = get_accession_codes(state)
+    if check_step_completion("review_quality_control", state.datasets, accession_codes):
+        return Command(update={})
+    running_accession_codes = sorted(
+        [
+            accession_code
+            for accession_code in accession_codes
+            if state.datasets[accession_code].steps["review_quality_control"].status in {"running", "not_started"}
+        ]
+    )
+    if not running_accession_codes:
+        return Command(update={})
+
+    return_dict = {
+        "config": state.config.model_dump(),
+        "datasets": {accession_code: state.datasets[accession_code].model_dump() for accession_code in running_accession_codes},
+    }
+
+    dnam_qc_input = _get_dnam_qc_input_or_default(state)
+    sample_level_qc_input = _get_sample_level_qc_input_or_default(state)
+    cpg_level_qc_input = _get_cpg_level_qc_input_or_default(state)
+    interarray_correlation_qc_input = _get_interarray_correlation_qc_input_or_default(state)
+    fields = build_qc_review_fields(
+        dnam_cutoff=dnam_qc_input.dnam_cutoff,
+        sample_level_missing_cutoff=sample_level_qc_input.missing_cutoff,
+        cpg_level_missing_cutoff=cpg_level_qc_input.missing_cutoff,
+        correlation_cutoff=interarray_correlation_qc_input.correlation_cutoff,
+    )
+
+    review_id = _build_qc_review_id(state, running_accession_codes)
+    payload = {
+        "id": review_id,
+        "title": QC_REVIEW_TITLE,
+        "description": QC_REVIEW_DESCRIPTION,
+        "fields": [field.model_dump() for field in fields],
+        "actions": [{"id": "submit", "label": "Submit QC parameters"}],
+    }
+    tool_message = ToolMessage(
+        id=review_id,
+        content=QC_REVIEW_INTERRUPT_CONTENT,
+        tool_call_id=review_id,
+        artifact=payload,
+        additional_kwargs={
+            "name": "qcReview",
+            "created_at": datetime.now(UTC).isoformat(),
+        },
+    )
+
+    deps: Deps | None = config["configurable"].get("deps")  # type: ignore[assignment]
+    if deps is not None and deps.provenance is not None:
+        prov = deps.get_provenance(config["configurable"].get("thread_id", ""))
+        if prov is not None:
+            for accession_code in running_accession_codes:
+                prov.emit_qc_review_requested(
+                    accession_code=accession_code,
+                    num_fields=len(fields),
+                    step="review_quality_control",
+                )
+
+    selection = interrupt(tool_message.model_dump())
+    attempts = 0
+    while True:
+        try:
+            submission_data = selection.get("data", {}) if isinstance(selection, dict) else {}
+            submission = QCReviewSubmission.model_validate(submission_data)
+            break
+        except (ValidationError, ValueError):
+            attempts += 1
+            if attempts >= 3:
+                raise
+            selection = interrupt(tool_message.model_dump())
+
+    dnam_qc_input, sample_level_qc_input, cpg_level_qc_input, interarray_correlation_qc_input = _apply_qc_review_values(state, submission)
+    values_by_key: dict[str, float] = {value.key: value.value for value in submission.values}
+    return_dict["dnam_qc_input"] = dnam_qc_input
+    return_dict["sample_level_qc_input"] = sample_level_qc_input
+    return_dict["cpg_level_qc_input"] = cpg_level_qc_input
+    return_dict["interarray_correlation_qc_input"] = interarray_correlation_qc_input
+    return_dict["_current_step"] = "review_quality_control"
+    for accession_code in running_accession_codes:
+        return_dict["datasets"][accession_code]["steps"]["review_quality_control"]["status"] = "completed"
+        return_dict["datasets"][accession_code]["steps"]["quality_control"]["status"] = "running"
+
+    if deps is not None and deps.provenance is not None:
+        prov = deps.get_provenance(config["configurable"].get("thread_id", ""))
+        if prov is not None:
+            for accession_code in running_accession_codes:
+                prov.emit_qc_parameters_applied(
+                    accession_code=accession_code,
+                    parameters=values_by_key,
+                    step="review_quality_control",
+                )
+
+    return Command(update=return_dict)
 
 
 def quality_control_node(state: QualityControlSubgraphState, config: RunnableConfig) -> Command:

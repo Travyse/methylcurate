@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from ..agent.registry.services import build_services_with_checkpointer
 from ..agent.state.utils import make_main_state
+from ..tools.harmonize.decision_cache import DECISION_CACHE_DIR_NAME
 from .file_parser import _append_accessions_to_text, _extract_accessions_from_files
 from .session import SessionStore
 
@@ -145,7 +146,11 @@ async def lifespan(app: FastAPI):
     checkpointer_cm = AsyncSqliteSaver.from_conn_string(os.path.join(output_dir, "checkpoints.db"))
     checkpointer = await checkpointer_cm.__aenter__()
 
-    runner, deps = build_services_with_checkpointer(checkpointer, cache_root=os.path.join(output_dir, "harmonization_decision_cache"))
+    # The decision cache lives in the shared persistent cache folder when
+    # AAIS_CACHE_DIR is configured, and in the outputs directory otherwise.
+    cache_dir = os.getenv("AAIS_CACHE_DIR")
+    decision_cache_root = os.path.join(cache_dir, DECISION_CACHE_DIR_NAME) if cache_dir else os.path.join(output_dir, DECISION_CACHE_DIR_NAME)
+    runner, deps = build_services_with_checkpointer(checkpointer, cache_root=decision_cache_root)
 
     app.state.checkpointer_cm = checkpointer_cm
     app.state.checkpointer = checkpointer

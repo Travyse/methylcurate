@@ -133,12 +133,18 @@ class PATOMapping(BaseMapping):
     Attributes:
     - ontology: The ontology being used, in this case "pato".
     - source_label: The label that is being harmonized to the PATO ontology.
-    - target_label: The ontological label that the source label is being mapped to.
+    - target_label: The harmonized sex label: "Male", "Female", or "Unknown/Other",
+        matching the vocabulary produced by the sex harmonization pipeline.
     """
 
     ontology: Literal["pato"]
     source_label: str = Field(..., description="The label that is being harmonized to the PATO ontology")
-    target_label: Literal["male", "female"] = Field(..., description="The ontological label that the source label is being mapped to")
+    target_label: Literal["Male", "Female", "Unknown/Other"] = Field(
+        ...,
+        description=(
+            "The harmonized sex label: 'Male', 'Female', or 'Unknown/Other', matching the vocabulary produced by the sex harmonization pipeline."
+        ),
+    )
 
 
 class BestGuessMapping(BaseMapping):

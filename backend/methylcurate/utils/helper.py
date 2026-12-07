@@ -17,6 +17,7 @@ __all__ = [
     "qc_progress",
     "PROJECT_ROOT",
     "update_harmonization_progress_tracker",
+    "harmonization_summary_message",
     "get_correct_methylation_data",
 ]
 import hashlib
@@ -32,7 +33,7 @@ from typing import Annotated, Any
 import pandas as pd
 import pyarrow as pa
 import pyarrow.feather as feather
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import Field
 
 # Seed everything
@@ -1086,6 +1087,142 @@ def update_harmonization_progress_tracker(state: Any) -> ToolMessage:
         },
     )
     return message
+
+
+_HARMONIZATION_SUMMARY_CONCEPTS = [
+    ("Disease", "disease", "map_disease_labels_to_ontology", "review_disease_labels", True),
+    ("Tissue", "tissue", "map_tissue_labels_to_ontology", "review_tissue_labels", True),
+    ("Cell type", "cell_type", "map_cell_type_labels_to_ontology", "review_cell_type_labels", False),
+    ("Sex", "sex", "harmonize_sex_labels", "review_sex_labels", False),
+]
+
+
+def _count_approved_mappings(state: Any, concept: str) -> tuple[int, int]:
+    """
+    Count approved and overridden mappings across datasets for a concept.
+
+    Reads the concept's approved mapping artifacts directly; unreadable
+    artifacts are skipped so the summary never fails the run.
+
+    Args:
+        state (Any): The harmonization subgraph state.
+        concept (str): The harmonized concept (e.g. "disease").
+
+    Returns:
+        Tuple[int, int]: The approved and overridden mapping counts.
+    """
+    approved_count = 0
+    overridden_count = 0
+    accession_codes = sorted(state.datasets.keys())
+    for accession_code in accession_codes:
+        artifact = next(
+            (a for a in state.config.artifacts if a.kind == f"{concept}_label_harmonization_approved" and a.accession_code == accession_code),
+            None,
+        )
+        if artifact is None:
+            continue
+        try:
+            with open(artifact.path) as f:
+                payload = json.load(f)
+            for mapping in payload.get("mappings", []):
+                if mapping.get("review_status") == "overridden":
+                    overridden_count += 1
+                else:
+                    approved_count += 1
+        except (OSError, json.JSONDecodeError):
+            continue
+    return approved_count, overridden_count
+
+
+def _count_group_approved_mappings(state: Any, concept: str) -> tuple[int, int]:
+    """
+    Count approved and overridden high-level group mappings for a concept.
+
+    Reads the concept-level approved group artifact (one mapping per unique
+    harmonized term across all datasets); unreadable or missing artifacts are
+    skipped so the summary never fails the run.
+
+    Args:
+        state (Any): The harmonization subgraph state.
+        concept (str): The harmonized concept (e.g. "disease").
+
+    Returns:
+        Tuple[int, int]: The approved and overridden group mapping counts.
+    """
+    artifact = next(
+        (a for a in state.config.artifacts if a.kind == f"{concept}_group_label_harmonization_approved" and a.accession_code is None),
+        None,
+    )
+    if artifact is None:
+        return 0, 0
+    try:
+        with open(artifact.path) as f:
+            payload = json.load(f)
+        approved_count = sum(1 for mapping in payload.get("mappings", []) if mapping.get("review_status") != "overridden")
+        overridden_count = sum(1 for mapping in payload.get("mappings", []) if mapping.get("review_status") == "overridden")
+        return approved_count, overridden_count
+    except (OSError, json.JSONDecodeError):
+        return 0, 0
+
+
+def harmonization_summary_message(state: Any) -> AIMessage:
+    """
+    Build the end-of-run harmonization summary message.
+
+    Summarizes, per concept, how many datasets were mapped, reviewed, and
+    skipped, how many mappings were approved or overridden (at both the
+    granular label level and, for grouped concepts, the high-level group
+    mapping level), and where the finalized metadata tables were written. The
+    message id is deterministic for the run, so re-runs update the same
+    message instead of duplicating it.
+
+    Args:
+        state (Any): The harmonization subgraph state.
+
+    Returns:
+        AIMessage: The summary message with a deterministic id.
+    """
+    accession_codes = sorted(state.datasets.keys())
+    lines = [f"Harmonization completed for {len(accession_codes)} dataset(s)."]
+
+    for label, concept, mapping_step, review_step, has_groups in _HARMONIZATION_SUMMARY_CONCEPTS:
+        mapping_counts = retrieve_status_counts(accession_codes, state.datasets, mapping_step)
+        review_counts = retrieve_status_counts(accession_codes, state.datasets, review_step)
+        parts = [
+            f"{mapping_counts['completed']} dataset(s) mapped",
+            f"{review_counts['completed']} reviewed",
+        ]
+        approved_count, overridden_count = _count_approved_mappings(state, concept)
+        if has_groups:
+            # Distinguish the two review levels: granular mappings are per raw
+            # label per dataset, group mappings are per unique harmonized term.
+            if approved_count or overridden_count:
+                parts.append(f"labels: {approved_count} approved, {overridden_count} overridden")
+            group_review_counts = retrieve_status_counts(accession_codes, state.datasets, f"review_{concept}_group_labels")
+            group_approved_count, group_overridden_count = _count_group_approved_mappings(state, concept)
+            group_clause = f"{group_review_counts['completed']} group-reviewed"
+            if group_approved_count or group_overridden_count:
+                group_clause += f" (groups: {group_approved_count} approved, {group_overridden_count} overridden)"
+            parts.append(group_clause)
+            finalize_counts = retrieve_status_counts(accession_codes, state.datasets, f"group_{concept}_labels")
+            parts.append(f"finalized metadata tables written for {finalize_counts['completed']} dataset(s)")
+        else:
+            if approved_count or overridden_count:
+                parts.append(f"{approved_count} mapping(s) approved, {overridden_count} overridden")
+        if mapping_counts["canceled"]:
+            parts.append(f"{mapping_counts['canceled']} skipped (metadata missing)")
+        lines.append(f"- {label}: " + ", ".join(parts) + ".")
+
+    lines.append(f"Finalized harmonization metadata tables were written under each dataset directory in {state.config.output_root}.")
+
+    m = hashlib.sha256()
+    m.update(state.run_id.encode("utf-8"))
+    m.update(b"harmonization-summary")
+    return AIMessage(
+        id=m.hexdigest(),
+        content="\n".join(lines),
+        additional_kwargs={"created_at": datetime.now(UTC).isoformat()},
+    )
 
 
 CURRENT_FILE = Path(__file__).resolve()

@@ -3,11 +3,21 @@
 import { useCallback, useMemo, useState } from "react";
 import type { Action } from "../shared/schema";
 import { ActionButtons } from "../shared/action-buttons";
-import { cn, Badge, Button, Input, Separator } from "./_adapter";
+import {
+  cn,
+  Badge,
+  Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  Input,
+  Separator,
+} from "./_adapter";
 import {
   AlertTriangle,
   ArrowRight,
   Check,
+  ChevronDown,
   ClipboardCheck,
   PencilLine,
 } from "lucide-react";
@@ -334,6 +344,7 @@ function HarmonizationReviewReceipt({
   choice,
   className,
 }: HarmonizationReviewReceiptProps) {
+  const [open, setOpen] = useState(false);
   const decisionsBykey = new Map(
     choice.decisions.map((decision) => [
       `${decision.accession_code}::${decision.source_label}`,
@@ -358,66 +369,82 @@ function HarmonizationReviewReceipt({
       role="status"
       aria-label="Harmonization review submitted"
     >
-      <div className="flex w-full flex-col overflow-hidden rounded-2xl border bg-card/60 px-4 py-3 shadow-xs">
-        <div className="flex items-center gap-2">
-          <ClipboardCheck
-            className="size-4 shrink-0 text-primary"
-            aria-hidden
-          />
-          <span className="font-medium text-sm">
-            Review submitted — {items.length - overriddenCount} approved,{" "}
-            {overriddenCount} overridden
-          </span>
-        </div>
-        <Separator className="my-2" />
-        <div className="flex flex-col">
-          {items.map((item) => {
-            const decision = decisionsBykey.get(itemKey(item));
-            const isOverride = decision?.decision === "override";
-            const finalTerm =
-              isOverride && decision?.override_term
-                ? decision.override_term
-                : item.standardized_term;
-            const finalOntologyId =
-              (isOverride && decision?.override_ontology_id) ||
-              (isOverride
-                ? (candidateOntologyId(item, finalTerm) ?? item.ontology_id)
-                : item.ontology_id);
-            return (
-              <div
-                key={itemKey(item)}
-                className="flex flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-sm"
-              >
-                <span className="max-w-50 truncate" title={item.source_label}>
-                  {item.source_label}
-                </span>
-                <ArrowRight
-                  className="size-3 shrink-0 text-muted-foreground"
-                  aria-hidden
-                />
-                <span
-                  className="max-w-60 truncate font-medium text-primary"
-                  title={finalTerm}
-                >
-                  {finalTerm}
-                </span>
-                {finalOntologyId && (
-                  <OntologyIdBadge ontologyId={finalOntologyId} />
-                )}
-                {isOverride && (
-                  <Badge
-                    variant="outline"
-                    className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+      <Collapsible open={open} onOpenChange={setOpen} className="w-full">
+        <div className="flex w-full flex-col overflow-hidden rounded-2xl border bg-card/60 shadow-xs">
+          <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-4 py-3 text-left hover:bg-muted/40">
+            <ClipboardCheck
+              className="size-4 shrink-0 text-primary"
+              aria-hidden
+            />
+            <span className="shrink-0 font-medium text-sm">
+              Review submitted — {items.length - overriddenCount} approved,{" "}
+              {overriddenCount} overridden
+            </span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
+              {title}
+            </span>
+            <ChevronDown
+              className={cn(
+                "size-4 shrink-0 text-muted-foreground transition-transform",
+                open && "rotate-180",
+              )}
+              aria-hidden
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <div className="flex flex-col px-4 pb-3">
+              <Separator className="mb-2" />
+              {items.map((item) => {
+                const decision = decisionsBykey.get(itemKey(item));
+                const isOverride = decision?.decision === "override";
+                const finalTerm =
+                  isOverride && decision?.override_term
+                    ? decision.override_term
+                    : item.standardized_term;
+                const finalOntologyId =
+                  (isOverride && decision?.override_ontology_id) ||
+                  (isOverride
+                    ? (candidateOntologyId(item, finalTerm) ?? item.ontology_id)
+                    : item.ontology_id);
+                return (
+                  <div
+                    key={itemKey(item)}
+                    className="flex flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-sm"
                   >
-                    Overridden
-                  </Badge>
-                )}
-              </div>
-            );
-          })}
+                    <span
+                      className="max-w-50 truncate"
+                      title={item.source_label}
+                    >
+                      {item.source_label}
+                    </span>
+                    <ArrowRight
+                      className="size-3 shrink-0 text-muted-foreground"
+                      aria-hidden
+                    />
+                    <span
+                      className="max-w-60 truncate font-medium text-primary"
+                      title={finalTerm}
+                    >
+                      {finalTerm}
+                    </span>
+                    {finalOntologyId && (
+                      <OntologyIdBadge ontologyId={finalOntologyId} />
+                    )}
+                    {isOverride && (
+                      <Badge
+                        variant="outline"
+                        className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                      >
+                        Overridden
+                      </Badge>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </CollapsibleContent>
         </div>
-        <p className="mt-2 text-muted-foreground text-xs">{title}</p>
-      </div>
+      </Collapsible>
     </div>
   );
 }

@@ -10,6 +10,7 @@ from ..nodes.harmonize import (
     disease_group_mapping_node,
     disease_harmonization_node,
     disease_harmonization_review_node,
+    harmonization_summary_node,
     higher_level_disease_mapping_node,
     higher_level_tissue_mapping_node,
     sex_harmonization_node,
@@ -241,7 +242,7 @@ def route_sex_harmonization_review_node(state: HarmonizationSubgraphState) -> st
     """
     accession_codes = get_accession_codes(state)
     if check_step_completion("review_sex_labels", state.datasets, accession_codes):
-        return END
+        return "harmonization_summary_node"
     return "sex_harmonization_review_node"
 
 
@@ -269,6 +270,7 @@ def build_harmonization_graph() -> StateGraph:
     g.add_node("cell_type_harmonization_review_node", cell_type_harmonization_review_node)
     g.add_node("sex_harmonization_node", sex_harmonization_node)
     g.add_node("sex_harmonization_review_node", sex_harmonization_review_node)
+    g.add_node("harmonization_summary_node", harmonization_summary_node)
 
     # Add edges
     g.add_edge(START, "disease_harmonization_node")
@@ -380,9 +382,10 @@ def build_harmonization_graph() -> StateGraph:
         "sex_harmonization_review_node",
         route_sex_harmonization_review_node,
         {
-            END: END,
+            "harmonization_summary_node": "harmonization_summary_node",
             "sex_harmonization_review_node": "sex_harmonization_review_node",
         },
     )
+    g.add_edge("harmonization_summary_node", END)
 
     return g

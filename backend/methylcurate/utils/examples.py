@@ -778,13 +778,13 @@ def _ontology_labels(ontology: str) -> tuple[list[str], Any, Any]:
                     {
                         "ontology": "pato",
                         "source_label": "0",
-                        "target_label": "male",
+                        "target_label": "Male",
                         "notes": "Represents the male sex.",
                     },
                     {
                         "ontology": "pato",
                         "source_label": "1",
-                        "target_label": "female",
+                        "target_label": "Female",
                         "notes": "Represents the female sex.",
                     },
                 ]

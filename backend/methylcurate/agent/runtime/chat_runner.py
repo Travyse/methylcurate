@@ -458,23 +458,42 @@ class StreamingRunner:
                             msg = [x.model_dump() for x in ev["data"]["output"].update["main_messages"]]
                             await self.main_graph.aupdate_state(self._cfg(main_thread), values={"messages": msg})
 
-                            await queue.put(
-                                StreamEvent(
-                                    "messages",
-                                    {
-                                        "messages": [
+                            for m in msg:
+                                if m.get("type") == "tool":
+                                    await queue.put(
+                                        StreamEvent(
+                                            "messages",
                                             {
-                                                "id": msg[0]["id"],
-                                                "type": "tool",
-                                                "name": msg[0]["additional_kwargs"]["name"],
-                                                "tool_call_id": msg[0]["tool_call_id"],
-                                                "content": msg[0]["content"],
-                                                "artifact": msg[0]["artifact"],
-                                            }
-                                        ]
-                                    },
-                                )
-                            )
+                                                "messages": [
+                                                    {
+                                                        "id": m["id"],
+                                                        "type": "tool",
+                                                        "name": m["additional_kwargs"]["name"],
+                                                        "tool_call_id": m["tool_call_id"],
+                                                        "content": m["content"],
+                                                        "artifact": m["artifact"],
+                                                    }
+                                                ]
+                                            },
+                                        )
+                                    )
+                                else:
+                                    # Non-tool messages (e.g. the harmonization summary)
+                                    # render as plain assistant text.
+                                    await queue.put(
+                                        StreamEvent(
+                                            "messages",
+                                            {
+                                                "messages": [
+                                                    {
+                                                        "id": m["id"],
+                                                        "type": "ai",
+                                                        "content": m["content"],
+                                                    }
+                                                ]
+                                            },
+                                        )
+                                    )
 
                 if self.is_interrupt_event(ev):
                     payload = self.interrupt_payload(ev)
@@ -612,23 +631,42 @@ class StreamingRunner:
                         await self.main_graph.aupdate_state(self._cfg(f"{thread_id.split(':', 1)[0]}:main"), values={"messages": msg})
 
                         # 2) notify frontend (SSE)
-                        await queue.put(
-                            StreamEvent(
-                                "messages",
-                                {
-                                    "messages": [
+                        for m in msg:
+                            if m.get("type") == "tool":
+                                await queue.put(
+                                    StreamEvent(
+                                        "messages",
                                         {
-                                            "id": msg[0]["id"],
-                                            "type": "tool",
-                                            "name": msg[0]["additional_kwargs"]["name"],
-                                            "tool_call_id": msg[0]["tool_call_id"],
-                                            "content": msg[0]["content"],
-                                            "artifact": msg[0]["artifact"],
-                                        }
-                                    ]
-                                },
-                            )
-                        )
+                                            "messages": [
+                                                {
+                                                    "id": m["id"],
+                                                    "type": "tool",
+                                                    "name": m["additional_kwargs"]["name"],
+                                                    "tool_call_id": m["tool_call_id"],
+                                                    "content": m["content"],
+                                                    "artifact": m["artifact"],
+                                                }
+                                            ]
+                                        },
+                                    )
+                                )
+                            else:
+                                # Non-tool messages (e.g. the harmonization summary)
+                                # render as plain assistant text.
+                                await queue.put(
+                                    StreamEvent(
+                                        "messages",
+                                        {
+                                            "messages": [
+                                                {
+                                                    "id": m["id"],
+                                                    "type": "ai",
+                                                    "content": m["content"],
+                                                }
+                                            ]
+                                        },
+                                    )
+                                )
 
             if self.is_interrupt_event(ev):
                 payload = self.interrupt_payload(ev)
