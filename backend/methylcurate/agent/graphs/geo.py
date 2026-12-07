@@ -1,5 +1,4 @@
 __all__ = ["build_geo_retrieval_graph"]
-import os
 
 from langgraph.graph.state import END, START, StateGraph
 
@@ -21,6 +20,7 @@ from ..nodes.geo import (
     start_geo_subgraph,
     summarize_geo_findings,
 )
+from ..nodes.geo.data_extraction import _pending_supplementary_file_artifacts
 from ..state.models import GeoIngestionSubgraphState
 
 
@@ -110,28 +110,7 @@ def route_format_supplementary_data(state: GeoIngestionSubgraphState) -> str:
         [accession_code for accession_code in accession_codes if state.datasets[accession_code].steps["supplementary_file_check"].status == "running"]
     )
     accession_code = running_accession_codes[0]
-    supplementary_file_artifacts = sorted(
-        [
-            artifact
-            for artifact in state.config.artifacts
-            if (artifact.kind == "supplementary_file_methylation_data") and (artifact.accession_code == accession_code)
-        ],
-        key=lambda artifact: artifact.path,
-    )
-    formatted_supplementary_file_artifacts = sorted(
-        [
-            artifact
-            for artifact in state.config.artifacts
-            if (artifact.kind == "supplementary_file_methylation_data_formatted") and (artifact.accession_code == accession_code)
-        ],
-        key=lambda artifact: artifact.path,
-    )
-    running_supplementary_file_artifacts = [
-        artifact
-        for artifact in supplementary_file_artifacts
-        if f"{os.path.splitext(artifact.path)[0]}_proc"
-        not in [os.path.splitext(artifact.path)[0] for artifact in formatted_supplementary_file_artifacts]
-    ]
+    running_supplementary_file_artifacts = _pending_supplementary_file_artifacts(state, accession_code)
 
     supplementary_file_completion = len(running_supplementary_file_artifacts) == 0
 

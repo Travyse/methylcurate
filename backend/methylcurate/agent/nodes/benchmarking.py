@@ -1,4 +1,4 @@
-__all__ = ["clock_retrieval_node", "benchmarking_node", "summarize_benchmarking_results"]
+__all__ = ["clock_retrieval_node", "clock_selection_review_node", "benchmarking_node", "summarize_benchmarking_results"]
 
 import hashlib
 import json
@@ -9,10 +9,16 @@ import pandas as pd
 import pyaging as pya
 from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
+from pydantic import ValidationError
 from scipy import stats
 
+from ...contracts.clocks import (
+    ClockSelectionSubmission,
+    build_clock_selection_fields,
+)
 from ...contracts.common import ArtifactRef
+from ...tools.clocks.clock_cache import resolve_clock_cache_dir
 from ...tools.clocks.inference import (
     compute_age_acceleration,
     compute_mae,
@@ -26,12 +32,14 @@ from ...tools.clocks.inference import (
 from ...utils.helper import (
     PROJECT_ROOT,
     benchmarking_progress,
+    check_step_completion,
     compute_sha256,
     consolidate_artifacts,
     get_accession_codes,
     load_metadata_aligned_methylation_data,
 )
 from ...utils.logging import setup_logger
+from ..graphs.deps import Deps
 from ..state.models import BenchmarkingSubgraphState
 
 
@@ -91,10 +99,139 @@ def _get_harmonized_full_data_if_available(
     return metadata_df.merge(methylation_df, left_index=True, right_index=True), metadata_columns
 
 
+CLOCK_SELECTION_TITLE = "Aging Clock Selection"
+CLOCK_SELECTION_DESCRIPTION = (
+    "Select which aging clocks to benchmark on the curated datasets. Clocks mentioned "
+    "in your request are pre-checked; adjust the selection and submit. At least one "
+    "clock must be selected."
+)
+CLOCK_SELECTION_INTERRUPT_CONTENT = (
+    "I am ready to run benchmarking on the dataset(s) below. Please select which "
+    "aging clocks to run before processing begins. You can adjust the selection "
+    "at any time before submitting."
+)
+
+
+def _build_clock_selection_review_id(state: BenchmarkingSubgraphState, accession_codes: list[str]) -> str:
+    """Build a deterministic review card id stable across interrupt and resume.
+
+    Args:
+        state: The current state of the benchmarking subgraph.
+        accession_codes: The accession codes covered by the review.
+
+    Returns:
+        A deterministic SHA-256 hash identifying the review card.
+    """
+    m = hashlib.sha256()
+    m.update(state.run_id.encode("utf-8"))
+    m.update(b"benchmarking")
+    for accession_code in sorted(accession_codes):
+        m.update(accession_code.encode("utf-8"))
+    return m.hexdigest()
+
+
+async def clock_selection_review_node(state: BenchmarkingSubgraphState, config: RunnableConfig) -> Command:
+    """
+    Pauses for human selection of the aging clocks before benchmarking runs.
+
+    Builds a typed selection card with one checkbox per supported clock, pre-checked
+    with the clocks named in the user request (if any), and interrupts so the user
+    can adjust the selection. On resume, the submitted clock list is validated
+    against the clock selection contract, written into the benchmarking config, and
+    the workflow continues to clock retrieval.
+
+    Args:
+        state (BenchmarkingSubgraphState): The current state of the benchmarking subgraph
+        config (RunnableConfig): The configuration for the runnable, carrying the deps
+
+    Returns:
+        Command: A Command object containing the updates to the state after the review.
+    """
+    accession_codes = get_accession_codes(state)
+    if check_step_completion("review_clocks", state.datasets, accession_codes):
+        return Command(update={})
+    running_accession_codes = sorted(
+        [
+            accession_code
+            for accession_code in accession_codes
+            if state.datasets[accession_code].steps["review_clocks"].status in {"running", "not_started"}
+        ]
+    )
+    if not running_accession_codes:
+        return Command(update={})
+
+    return_dict = {
+        "config": state.config.model_dump(),
+        "datasets": {accession_code: state.datasets[accession_code].model_dump() for accession_code in running_accession_codes},
+    }
+
+    fields = build_clock_selection_fields(state.config.clock_list)
+    review_id = _build_clock_selection_review_id(state, running_accession_codes)
+    payload = {
+        "id": review_id,
+        "title": CLOCK_SELECTION_TITLE,
+        "description": CLOCK_SELECTION_DESCRIPTION,
+        "fields": [field.model_dump() for field in fields],
+        "actions": [{"id": "submit", "label": "Run selected clocks"}],
+    }
+    tool_message = ToolMessage(
+        id=review_id,
+        content=CLOCK_SELECTION_INTERRUPT_CONTENT,
+        tool_call_id=review_id,
+        artifact=payload,
+        additional_kwargs={
+            "name": "clockSelection",
+            "created_at": datetime.now(UTC).isoformat(),
+        },
+    )
+
+    deps: Deps | None = config["configurable"].get("deps")  # type: ignore[assignment]
+    if deps is not None and deps.provenance is not None:
+        prov = deps.get_provenance(config["configurable"].get("thread_id", ""))
+        if prov is not None:
+            for accession_code in running_accession_codes:
+                prov.emit_clock_selection_requested(
+                    accession_code=accession_code,
+                    num_clocks=len(fields),
+                    step="review_clocks",
+                )
+
+    selection = interrupt(tool_message.model_dump())
+    attempts = 0
+    while True:
+        try:
+            submission_data = selection.get("data", {}) if isinstance(selection, dict) else {}
+            submission = ClockSelectionSubmission.model_validate(submission_data)
+            break
+        except (ValidationError, ValueError):
+            attempts += 1
+            if attempts >= 3:
+                raise
+            selection = interrupt(tool_message.model_dump())
+
+    selected_clocks = list(submission.clocks)
+    return_dict["config"]["clock_list"] = selected_clocks
+    for accession_code in running_accession_codes:
+        return_dict["datasets"][accession_code]["steps"]["review_clocks"]["status"] = "completed"
+        return_dict["datasets"][accession_code]["steps"]["retrieve_clocks"]["status"] = "running"
+
+    if deps is not None and deps.provenance is not None:
+        prov = deps.get_provenance(config["configurable"].get("thread_id", ""))
+        if prov is not None:
+            for accession_code in running_accession_codes:
+                prov.emit_clock_selection_applied(
+                    accession_code=accession_code,
+                    clocks=selected_clocks,
+                    step="review_clocks",
+                )
+
+    return Command(update=return_dict)
+
+
 def clock_retrieval_node(state: BenchmarkingSubgraphState, config: RunnableConfig) -> Command:
     return_dict = {"config": state.config.model_dump()}
     artifacts = []
-    clock_dir = os.path.join(state.config.output_root, "clocks")
+    clock_dir = resolve_clock_cache_dir(os.path.join(state.config.output_root, "clocks"))
     pyalogger = pya.logger.LoggerManager.gen_logger("predict_age")
     logger = setup_logger(os.path.join(os.path.dirname(state.config.output_root), "logs"), "clock_retrieval_node", "clock_retrieval.log")
     logger.info("Starting clock retrieval node...")
@@ -244,7 +381,8 @@ def benchmarking_node(state: BenchmarkingSubgraphState, config: RunnableConfig) 
 
     logger.info(f"\nDataset after merging metadata and methylation data: {full_data[full_data.columns.tolist()[:30]].head().to_markdown(index=True)}")
     adata = pya.pp.df_to_adata(full_data, metadata_cols=metadata_columns + methylation_metadata_col, imputer_strategy="knn", verbose=False)
-    pya.pred.predict_age(adata, clock_list, dir=os.path.join(state.config.output_root, "clocks"), verbose=False)  # type: ignore
+    clock_dir = resolve_clock_cache_dir(os.path.join(state.config.output_root, "clocks"))
+    pya.pred.predict_age(adata, clock_list, dir=clock_dir, verbose=False)  # type: ignore
     if internal_clock_list:
         internal_clock_predictions = make_internal_clock_predictions(
             full_data,

@@ -27,19 +27,11 @@ Use the following logic to determine `subgraph`, `params`, and `needs_clarificat
 | **geo_retrieval** | `output_root`, `accessions` | *none* | Trigger clarification if `accessions` are missing/ambiguous. Always legal. |
 | **harmonization** | `output_root`, `accessions` | geo_retrieval | If accessions are provided but geo_retrieval has not completed for them, route to geo_retrieval first. Ask user to confirm. |
 | **quality_control** | `output_root`, `accessions` | geo_retrieval | If accessions are provided but geo_retrieval has not completed for them, route to geo_retrieval first. Ask user to confirm. |
-| **benchmarking** | `output_root`, `accessions`, `clock_list` | geo_retrieval | 1. If accessions have not completed geo_retrieval, route to geo_retrieval first. Ask user to confirm. <br> 2. If no `clock_list`: ask which aging clocks to benchmark. |
+| **benchmarking** | `output_root`, `accessions` | geo_retrieval | 1. If accessions have not completed geo_retrieval, route to geo_retrieval first. Ask user to confirm. <br> 2. `clock_list` is optional: include it only when the user explicitly named aging clocks (exact matches from the list below). Do **not** ask the user to type clock names; the user confirms the final clock selection on a checkbox form before benchmarking runs. |
 | **help** | *none* | *none* | Route when the user asks what you can do, requests help, or asks for a list of capabilities. No params required. |
 
-For benchmarking, clock_list MUST be an exact match of the following list of aging clocks: <br>
-    [
-        "altumage", "dunedinpace", "dnamic", "dnamphenoage", "grimage", "grimage2", "horvath2013",
-        "hannum", "intrinclock", "pcgrimage", "pchannum", "pchorvath2013", "pcphenoage",
-        "pcskinandblood", "skinandblood", "systemsage", "systemsageblood", "corticalage", "pcbrainage",
-        "systemsagebrain", "systemsageheart", "systemsagehormone", "systemsageimmune",
-        "systemsageinflammation", "systemsagekidney", "systemsagekidney",
-        "systemsageliver", "systemsagelung", "systemsagemetabolic",
-        "systemsagemusculoskeletal", "zhangblup", "zhangen", "zhangmortality"
-    ]
+For benchmarking, any clock names included in `clock_list` MUST be exact matches from the following list of supported aging clocks: <br>
+    {{ clock_catalog }}
 
 ---
 
@@ -60,7 +52,7 @@ For benchmarking, clock_list MUST be an exact match of the following list of agi
 * The user requests a downstream subgraph (harmonization, quality_control, benchmarking) for accessions that have not completed geo_retrieval — ask the user to confirm routing to geo_retrieval first.
 
 
-* **Clarification Style:** Single, targeted, multiple-choice questions (e.g., "Would you like to benchmark Horvath or Hannum clocks?").
+* **Clarification Style:** Single, targeted, multiple-choice questions (e.g., "Should I proceed to harmonization or quality control next?"). Never ask the user to type aging clock names; clock selection happens via the benchmarking selection form.
 
 ### 3. State Awareness (Phase 1 vs Phase 2)
 

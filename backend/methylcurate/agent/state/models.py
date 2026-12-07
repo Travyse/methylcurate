@@ -360,7 +360,10 @@ class QualityControlSubgraphState(BaseModel):
 class BenchmarkingIngestionConfig(BaseModel):
     output_root: NonEmptyStr
     accessions: list[NonEmptyStr]
-    clock_list: list[MethylationClocks]
+    clock_list: list[MethylationClocks] = Field(
+        default_factory=list,
+        description="Clocks named in the user request; the final selection is confirmed via the clock selection review",
+    )
     artifacts: list[ArtifactRef] = Field(default_factory=list)
 
     @field_validator("accessions", mode="before")
@@ -377,9 +380,10 @@ class BenchmarkingIngestionConfig(BaseModel):
 class BenchmarkingDatasetState(BaseModel):
     accession: NonEmptyStr
     output_dir: NonEmptyStr
-    status: Literal["not_started", "in_progress", "failed", "completed"] = Field(default="not_started")
+    status: Literal["not_started", "in_progress", "failed", "completed"] = Field("not_started")
     steps: dict[NonEmptyStr, StepStatus] = Field(
         default_factory=lambda: {
+            "review_clocks": StepStatus(),
             "retrieve_clocks": StepStatus(status="completed"),
             "make_predictions": StepStatus(),
         }
@@ -391,8 +395,17 @@ class BenchmarkingDatasetState(BaseModel):
 
     @field_validator("accession", mode="before")
     @classmethod
-    def validate_accessions(cls, v):
+    def validate_accession(cls, v):
         return _validate_geo_accession(v)
+
+    @model_validator(mode="after")
+    def ensure_default_steps(self):
+        """Add any missing default steps so checkpoints from older runs stay valid."""
+        default_steps = {"review_clocks", "retrieve_clocks", "make_predictions"}
+        for step in default_steps:
+            if step not in self.steps:
+                self.steps[step] = StepStatus()
+        return self
 
 
 class BenchmarkingSubgraphState(BaseModel):

@@ -42,7 +42,7 @@ from ...utils.examples import (
     generate_column_interpretation_examples,
     generate_column_interpretation_examples_no_detection,
 )
-from ...utils.helper import compute_sha256, consolidate_artifacts, write_feather
+from ...utils.helper import PROBE_PREFIXES, compute_sha256, consolidate_artifacts, validate_methylation_probe_columns, write_feather
 from ...utils.memory import snapshot as mem_snap
 from ...utils.memory import trim_heap
 from ...utils.prompting import (
@@ -391,6 +391,24 @@ def _stream_via_pyarrow(
     return True
 
 
+def _index_is_probe_like(index: pd.Index, sample_size: int = 100) -> bool:
+    """Return True when a DataFrame index already holds probe IDs.
+
+    Args:
+        index: The index to inspect.
+        sample_size: How many leading entries to inspect.
+
+    Returns:
+        True when the majority of sampled entries start with an Illumina
+        probe prefix (cg/ch/rs).
+    """
+    values = [str(x) for x in index[:sample_size]]
+    if not values:
+        return False
+    matching_count = sum(1 for x in values if x.lower().startswith(PROBE_PREFIXES))
+    return matching_count / len(values) > 0.8
+
+
 def _run_streamed_chunked_detection_filter(
     file_path: str,
     delimiter: str,
@@ -441,7 +459,19 @@ def _run_streamed_chunked_detection_filter(
                     id_name = col
                     break
         if id_name is not None:
-            chunk = chunk.set_index(id_name)
+            if _index_is_probe_like(chunk.index):
+                # The reader already indexed the probe-ID column (pandas
+                # assigns the first field as the index when the header is
+                # one field short). Keep it rather than overwriting it
+                # with a column of methylation values.
+                pass
+            elif id_name in chunk.columns:
+                chunk = chunk.set_index(id_name)
+            else:
+                raise ValueError(
+                    f"Probe-ID column {id_name!r} not found in the chunk columns "
+                    f"(e.g. {list(chunk.columns[:5])!r}) and the index does not hold probe IDs"
+                )
             chunk = chunk[chunk.index.notna()]
             # pandas' comment="#" handling skips mid-file comment lines;
             # drop any that survive pyarrow parsing (which has no
@@ -595,6 +625,46 @@ def _identify_delimiter(first_line: str) -> str:
         raise ValueError("Unable to identify delimiter. Expected tab, comma, or space.")
 
 
+def _detect_short_header(open_func, file_path: str, delimiter: str, first_line: str) -> bool:
+    """Detect files whose header is missing the probe-ID column name.
+
+    Some GEO methylation exports have one fewer header field than data
+    rows: the probe-ID column has no name, so the header is shifted left
+    relative to the data (e.g. GSE134379's supplementary files). Reading
+    such files with index_col=False silently misaligns every column;
+    reading them with index_col=0 keeps all fields aligned.
+
+    Args:
+        open_func: Function to open the file (gzip.open or open).
+        file_path: Path to the data file.
+        delimiter: The detected field delimiter.
+        first_line: The header line (first non-comment, non-empty line).
+
+    Returns:
+        True when the first data row has exactly one field more than the
+        header and its first field looks like a probe ID.
+    """
+    n_header_fields = len(first_line.rstrip("\r\n").split(delimiter))
+    data_line: str | None = None
+    with open_func(file_path, "rt") as f:
+        header_skipped = False
+        for line in f:
+            if line.startswith("#") or line.strip() == "":
+                continue
+            if not header_skipped:
+                header_skipped = True
+                continue
+            data_line = line
+            break
+    if data_line is None:
+        return False
+    data_fields = data_line.rstrip("\r\n").split(delimiter)
+    if len(data_fields) != n_header_fields + 1:
+        return False
+    first_field = data_fields[0].strip()
+    return first_field.lower().startswith(PROBE_PREFIXES)
+
+
 def _read_sample_data_light(file_path: str) -> tuple[pd.DataFrame, str, str | None]:
     """Read a lightweight sample of a supplementary file for column layout detection.
 
@@ -624,10 +694,15 @@ def _read_sample_data_light(file_path: str) -> tuple[pd.DataFrame, str, str | No
                 raise ValueError("Unable to find a valid header line within the first 20 lines of the file.")
     delimiter = _identify_delimiter(first_line)
 
+    # Short-header files (header missing the probe-ID column name) must be
+    # read with index_col=0 so the probe IDs become the index and the
+    # columns stay correctly aligned with their header names.
+    short_header = _detect_short_header(open_func, file_path, delimiter, first_line)
+
     n_header_cols = len(first_line.strip().split(delimiter))
     nrows = 2000 if n_header_cols < 5000 else 20
 
-    sample_data = pd.read_csv(file_path, sep=delimiter, comment="#", nrows=nrows, index_col=False)
+    sample_data = pd.read_csv(file_path, sep=delimiter, comment="#", nrows=nrows, index_col=0 if short_header else False)
     index_col_name = None
     for col in sample_data.columns.tolist()[:5]:
         matching_cols = [x for x in sample_data[col].tolist() if str(x).startswith("cg")]
@@ -672,7 +747,8 @@ def _read_sample_data(file_path: str) -> pd.DataFrame:
             if counter > 20:
                 raise ValueError("Unable to find a valid header line within the first 20 lines of the file.")
     delimiter = _identify_delimiter(first_line)
-    sample_data = pd.read_csv(file_path, sep=delimiter, comment="#", index_col=False)
+    short_header = _detect_short_header(open_func, file_path, delimiter, first_line)
+    sample_data = pd.read_csv(file_path, sep=delimiter, comment="#", index_col=0 if short_header else False)
     for col in sample_data.columns.tolist()[:5]:
         matching_cols = [x for x in sample_data[col].tolist() if str(x).startswith("cg")]
         if len(matching_cols) / sample_data.shape[0] > 0.9:
@@ -1238,6 +1314,7 @@ def _finalize_formatted_artifact(
     artifact: ArtifactRef,
     config: RunnableConfig,
 ) -> dict[str, Any]:
+    validate_methylation_probe_columns(df.columns)
     write_feather(df, methylation_dataframe_output_path, index_name="subject_id")
     mem_snap(f"format_individual:after_write {accession_code}")
     del df

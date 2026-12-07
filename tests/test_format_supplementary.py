@@ -271,3 +271,194 @@ class TestLLMConfigReuseFlag:
 
         cfg = LLMConfig(provider="ollama", model="test-model", reuse_column_schemes=True)
         assert cfg.reuse_column_schemes is True
+
+
+def _write_short_header_csv(path, *, n_probes=4, n_samples=2):
+    """Write a supplementary file whose header lacks the probe-ID column name.
+
+    Mirrors GSE134379's layout: the header names only the interleaved
+    beta/detection sample columns (one fewer field than each data row), so
+    the probe IDs in data field 1 have no header entry.
+    """
+    header_fields = []
+    for s in range(1, n_samples + 1):
+        header_fields.append(f"Beta value for S{s:02d}--{s:02d}")
+        header_fields.append("Detection P Value")
+    lines = ["\t".join(header_fields) + "\n"]
+    for p in range(n_probes):
+        fields = [f"cg{p:04d}"]
+        for s in range(1, n_samples + 1):
+            beta = f"{0.5 + 0.01 * ((p + s) % 10):.2f}"
+            det = "0.01" if (p + s) % 3 else "0.9"
+            fields.extend([beta, det])
+        lines.append("\t".join(fields) + "\n")
+    with open(path, "w") as f:
+        f.writelines(lines)
+
+
+class TestDetectShortHeader:
+    def test_true_when_header_missing_probe_id_name(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _detect_short_header
+
+        path = str(tmp_path / "short.txt")
+        _write_short_header_csv(path)
+        with open(path) as f:
+            first_line = f.readline()
+        assert _detect_short_header(open, path, "\t", first_line) is True
+
+    def test_false_for_well_formed_file(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _detect_short_header
+
+        path = str(tmp_path / "well.txt")
+        _write_supplementary_csv(path)
+        with open(path) as f:
+            f.readline()  # skip leading comment
+            first_line = f.readline()
+        assert _detect_short_header(open, path, "\t", first_line) is False
+
+    def test_false_when_first_data_field_not_probe_like(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _detect_short_header
+
+        path = str(tmp_path / "not_probe.txt")
+        with open(path, "w") as f:
+            f.write("A\tB\nnot-a-probe\t1\t2\n")
+        assert _detect_short_header(open, path, "\t", "A\tB\n") is False
+
+    def test_false_when_first_header_field_is_empty(self, tmp_path):
+        """Files with an unnamed (empty) first header field are well formed.
+
+        The header field count must include the empty leading field, so a
+        leading delimiter must not be stripped when counting (regression
+        for GSE122244-style layouts).
+        """
+        from methylcurate.tools.geo.extract_supplementary_data import _detect_short_header
+
+        path = str(tmp_path / "empty_first_name.txt")
+        with open(path, "w") as f:
+            f.write("\tSample1\tSample2\ncg0001\t0.1\t0.2\ncg0002\t0.3\t0.4\n")
+        assert _detect_short_header(open, path, "\t", "\tSample1\tSample2\n") is False
+
+    def test_light_read_regression_empty_first_header_field(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _read_sample_data_light
+
+        path = str(tmp_path / "empty_first_name.txt")
+        with open(path, "w") as f:
+            f.write("\tSample1\tSample2\ncg0001\t0.1\t0.2\ncg0002\t0.3\t0.4\n")
+        sample_data, _, index_col_name = _read_sample_data_light(path)
+        assert index_col_name == "Unnamed: 0"
+        assert list(sample_data.index) == ["cg0001", "cg0002"]
+
+    def test_false_for_header_only_file(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _detect_short_header
+
+        path = str(tmp_path / "only_header.txt")
+        with open(path, "w") as f:
+            f.write("A\tB\n")
+        assert _detect_short_header(open, path, "\t", "A\tB\n") is False
+
+
+class TestShortHeaderReads:
+    def test_light_read_aligns_columns_and_returns_none_index_name(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _read_sample_data_light
+
+        path = str(tmp_path / "short.txt")
+        _write_short_header_csv(path)
+        sample_data, delimiter, index_col_name = _read_sample_data_light(path)
+
+        assert delimiter == "\t"
+        assert index_col_name is None
+        # Probe IDs are the index; all beta/detection columns survive.
+        assert list(sample_data.index[:4]) == ["cg0000", "cg0001", "cg0002", "cg0003"]
+        beta_named = [c for c in sample_data.columns if c.startswith("beta value for s")]
+        det_named = [c for c in sample_data.columns if c.startswith("detection p value")]
+        assert len(beta_named) == 2
+        assert len(det_named) == 2
+        # Option-2 alignment: beta values land under the beta headers.
+        assert sample_data["beta value for s01--01"].iloc[0] == pytest.approx(0.51)
+
+    def test_full_read_aligns_short_header_file(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _read_sample_data
+
+        path = str(tmp_path / "short.txt")
+        _write_short_header_csv(path)
+        sample_data = _read_sample_data(path)
+
+        assert list(sample_data.index[:4]) == ["cg0000", "cg0001", "cg0002", "cg0003"]
+        assert len(sample_data.columns) == 4
+        assert sample_data["beta value for s02--02"].iloc[1] == pytest.approx(0.53)
+
+    def test_light_read_regression_well_formed_file(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _read_sample_data_light
+
+        path = str(tmp_path / "well.txt")
+        _write_supplementary_csv(path)
+        sample_data, delimiter, index_col_name = _read_sample_data_light(path)
+        assert index_col_name == "ID_REF"
+        assert list(sample_data.index[:4]) == ["cg0001", "cg0002", "cg0003", "cg0004"]
+
+
+class TestShortHeaderStreamedFilter:
+    beta_cols = ["beta value for s01--01", "beta value for s02--02"]
+    det_cols = ["detection p value", "detection p value.1"]
+    det_pat = re.compile(r"^detection p value(\.\d+)?$", re.IGNORECASE)
+
+    def test_formats_short_header_file_with_probe_ids_and_all_samples(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _run_streamed_chunked_detection_filter
+
+        path = str(tmp_path / "short.txt")
+        _write_short_header_csv(path, n_probes=4, n_samples=2)
+        df = _run_streamed_chunked_detection_filter(path, "\t", None, self.beta_cols, self.det_cols, None)
+
+        # pyarrow rejects the ragged rows, so the pandas fallback runs; its
+        # auto-index must be preserved so probe IDs become the columns.
+        assert list(df.index) == self.beta_cols
+        assert list(df.columns) == ["cg0000", "cg0001", "cg0002", "cg0003"]
+        # All samples retained, beta values aligned with their headers.
+        assert df.loc["beta value for s01--01", "cg0000"] == pytest.approx(0.51)
+        assert df.loc["beta value for s02--02", "cg0000"] == pytest.approx(0.52)
+
+    def test_detection_filtering_on_short_header_file(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _run_streamed_chunked_detection_filter
+
+        path = str(tmp_path / "short.txt")
+        _write_short_header_csv(path, n_probes=4, n_samples=2)
+        df = _run_streamed_chunked_detection_filter(path, "\t", None, self.beta_cols, self.det_cols, self.det_pat)
+
+        assert list(df.columns) == ["cg0000", "cg0001", "cg0002", "cg0003"]
+        # cg0000/s01: det 0.01 (< 0.05) -> beta kept
+        assert df.loc["beta value for s01--01", "cg0000"] == pytest.approx(0.51)
+        # cg0001/s02: det 0.9 (>= 0.05) -> beta masked
+        assert np.isnan(df.loc["beta value for s02--02", "cg0001"])
+        # cg0000/s02: det 0.01 (< 0.05) -> beta kept
+        assert df.loc["beta value for s02--02", "cg0000"] == pytest.approx(0.52)
+
+
+class TestIndexIsProbeLike:
+    def test_probe_id_index_is_probe_like(self):
+        from methylcurate.tools.geo.extract_supplementary_data import _index_is_probe_like
+
+        index = pd.Index([f"cg{i:04d}" for i in range(100)])
+        assert _index_is_probe_like(index) is True
+
+    def test_range_index_is_not_probe_like(self):
+        from methylcurate.tools.geo.extract_supplementary_data import _index_is_probe_like
+
+        assert _index_is_probe_like(pd.RangeIndex(0, 100)) is False
+
+    def test_value_index_is_not_probe_like(self):
+        from methylcurate.tools.geo.extract_supplementary_data import _index_is_probe_like
+
+        index = pd.Index([f"{0.1 + i * 1e-6:.6f}" for i in range(100)])
+        assert _index_is_probe_like(index) is False
+
+
+class TestConsumeAlignmentSafetyNet:
+    def test_raises_clear_error_when_id_column_missing_and_index_not_probe_like(self, tmp_path):
+        from methylcurate.tools.geo.extract_supplementary_data import _run_streamed_chunked_detection_filter
+
+        path = str(tmp_path / "well.txt")
+        _write_supplementary_csv(path)
+        with pytest.raises(ValueError, match="Probe-ID column"):
+            _run_streamed_chunked_detection_filter(
+                path, "\t", "no_such_column", ["sample 1 beta", "sample 2 beta"], ["sample 1 det", "sample 2 det"], None
+            )

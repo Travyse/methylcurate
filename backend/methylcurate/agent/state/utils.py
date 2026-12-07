@@ -6,6 +6,7 @@ from typing import Any, get_args
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from ...contracts.clocks import METHYLATION_CLOCK_NAMES
 from ...contracts.geo import Concept as GEOConcepts
 from ...contracts.geo import GEOMetadataExtractionResult
 from ...contracts.qc import (
@@ -266,6 +267,7 @@ def make_main_state(
             SystemMessage(
                 content=generate_router_system_prompt(
                     root_dir=output_dir,
+                    clock_catalog=json.dumps(list(METHYLATION_CLOCK_NAMES)),
                     example_input=example_input,
                     example_output=example_output.model_dump_json(indent=2),
                     example_initial_user_query=example_initial_user_query,

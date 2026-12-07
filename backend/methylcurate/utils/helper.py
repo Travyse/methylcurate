@@ -11,6 +11,9 @@ __all__ = [
     "check_step_completion",
     "write_feather",
     "read_feather",
+    "ProbeColumnValidationError",
+    "validate_methylation_probe_columns",
+    "inspect_feather_columns",
     "update_small_progress_tracker",
     "load_metadata_aligned_methylation_data",
     "benchmarking_progress",
@@ -785,6 +788,90 @@ def read_feather(path: str, index_name: str = "subject_id") -> pd.DataFrame:
     df = pd.read_feather(path)
     df.set_index(index_name, inplace=True)  # column -> index
     return df
+
+
+# Illumina methylation probe-ID prefixes (Infinium cg/ch sites and rs SNP probes)
+PROBE_PREFIXES = ("cg", "ch", "rs")
+MIN_PROBE_COUNT = 100
+DEFAULT_MAX_PROBE_COUNT = 1_100_000
+PROBE_LIKE_FRACTION = 0.95
+_PROBE_LIKE_SAMPLE = 2000
+
+
+def _is_probe_like_name(name: str) -> bool:
+    """Return True when a name looks like an Illumina probe ID."""
+    return str(name).lower().startswith(PROBE_PREFIXES)
+
+
+class ProbeColumnValidationError(ValueError):
+    """Raised when methylation matrix columns do not look like Illumina probe IDs."""
+
+
+def validate_methylation_probe_columns(
+    columns: Any,
+    *,
+    max_probes: int = DEFAULT_MAX_PROBE_COUNT,
+    min_probes: int = MIN_PROBE_COUNT,
+) -> None:
+    """
+    Validate that methylation matrix columns look like Illumina probe IDs.
+
+    Guards downstream stages against malformed matrices (e.g. probe IDs
+    lost during formatting, leaving methylation values as column names).
+    A column is probe-like when it starts with one of PROBE_PREFIXES
+    (cg/ch/rs). Validation fails when fewer than PROBE_LIKE_FRACTION of
+    the sampled columns are probe-like, or the column count is outside
+    the plausible range for Illumina 450K/EPIC/EPICv2 data.
+
+    Args:
+        columns (Any): The column names to validate (any iterable).
+        max_probes (int): Plausible maximum number of probe columns.
+        min_probes (int): Plausible minimum number of probe columns.
+
+    Raises:
+        ProbeColumnValidationError: When the columns are not probe-ID-like
+            or the count is outside the plausible range.
+    """
+    names = [str(c) for c in columns]
+    if len(names) < min_probes:
+        raise ProbeColumnValidationError(f"expected at least {min_probes} probe columns, found {len(names)} (e.g. {names[:10]})")
+    if len(names) > max_probes:
+        raise ProbeColumnValidationError(
+            f"found {len(names)} probe columns, which exceeds the plausible maximum of {max_probes} for Illumina 450K/EPIC/EPICv2 methylation data"
+        )
+    if len(names) > 2 * _PROBE_LIKE_SAMPLE:
+        sample = names[:_PROBE_LIKE_SAMPLE] + names[-_PROBE_LIKE_SAMPLE:]
+    else:
+        sample = names
+    probe_like_count = sum(1 for name in sample if _is_probe_like_name(name))
+    if probe_like_count / len(sample) < PROBE_LIKE_FRACTION:
+        offending = [name for name in sample if not _is_probe_like_name(name)][:5]
+        raise ProbeColumnValidationError(
+            "matrix columns do not look like Illumina probe IDs "
+            f"({probe_like_count}/{len(sample)} sampled columns start with {PROBE_PREFIXES}; e.g. {offending})"
+        )
+
+
+def inspect_feather_columns(path: str) -> list[str]:
+    """
+    Return the column names of a Feather file without loading data.
+
+    Reads only the Arrow IPC schema, so it is safe to call on very wide
+    matrices as a pre-flight check before allocating memory.
+
+    Args:
+        path (str): The path to the Feather file.
+
+    Returns:
+        list[str]: The column names of the Feather file.
+    """
+    with open(path, "rb") as f:
+        try:
+            schema = pa.ipc.open_file(f).schema
+        except pa.ArrowInvalid:
+            f.seek(0)
+            schema = pa.ipc.open_stream(f).schema
+    return schema.names
 
 
 def load_metadata_aligned_methylation_data(

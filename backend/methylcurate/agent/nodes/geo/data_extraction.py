@@ -1,10 +1,11 @@
 __all__ = [
     "extract_sample_metadata",
-    "generate_metadata_extraction_summary",
     "format_supplementary_data",
+    "generate_metadata_extraction_summary",
     "merge_supplementary_file_data",
     "refine_extracted_columns",
     "summarize_geo_findings",
+    "_pending_supplementary_file_artifacts",
 ]
 import asyncio
 import gc
@@ -27,14 +28,17 @@ from ....tools.geo import (
     generate_summary_data,
 )
 from ....utils.helper import (
+    ProbeColumnValidationError,
     check_step_completion,
     compute_sha256,
     consolidate_artifacts,
     get_accession_codes,
     get_correct_methylation_data,
+    inspect_feather_columns,
     read_feather,
     set_step_status,
     update_progress_tracker,
+    validate_methylation_probe_columns,
     write_feather,
 )
 from ....utils.memory import shutdown as mem_shutdown
@@ -149,18 +153,20 @@ async def generate_metadata_extraction_summary(state: GeoIngestionSubgraphState,
     return await asyncio.to_thread(_run)
 
 
-async def format_supplementary_data(state: GeoIngestionSubgraphState, config: RunnableConfig) -> dict[str, Any]:
-    mem_snap("node:format_supplementary_data:entry")
-    trim_heap("node:format_supplementary_data:trimmed")
-    mem_trace("format_supplementary_data_entry")
-    accession_codes = get_accession_codes(state)
-    if check_step_completion("supplementary_file_check", state.datasets, accession_codes):
-        return Command(update={"main_messages": [update_progress_tracker(state)], "messages": [update_progress_tracker(state)]})
-    running_accession_codes = sorted(
-        [accession_code for accession_code in accession_codes if state.datasets[accession_code].steps["supplementary_file_check"].status == "running"]
-    )
-    accession_code = running_accession_codes[0]
-    dataset_state = state.datasets[accession_code]
+def _pending_supplementary_file_artifacts(state: GeoIngestionSubgraphState, accession_code: str) -> list[Any]:
+    """Return supplementary methylation files that still need formatting.
+
+    Excludes files that already have a formatted output and files marked
+    "failed" in the dataset's supplementary_data mapping (e.g. rejected by
+    probe-column validation), so failed files are not retried forever.
+
+    Args:
+        state: The current state of the GEO ingestion subgraph.
+        accession_code: The GEO accession code to filter files for.
+
+    Returns:
+        A list of pending ArtifactRef objects sorted by path.
+    """
     supplementary_file_artifacts = sorted(
         [
             artifact
@@ -177,25 +183,62 @@ async def format_supplementary_data(state: GeoIngestionSubgraphState, config: Ru
         ],
         key=lambda artifact: artifact.path,
     )
-    running_supplementary_file_artifacts = [
+    supplementary_data_status = state.datasets[accession_code].supplementary_data or {}
+    return [
         artifact
         for artifact in supplementary_file_artifacts
         if f"{os.path.splitext(artifact.path)[0]}_proc"
         not in [os.path.splitext(artifact.path)[0] for artifact in formatted_supplementary_file_artifacts]
+        and supplementary_data_status.get(artifact.sha256 or "") != "failed"
     ]
+
+
+async def format_supplementary_data(state: GeoIngestionSubgraphState, config: RunnableConfig) -> Command:
+    mem_snap("node:format_supplementary_data:entry")
+    trim_heap("node:format_supplementary_data:trimmed")
+    mem_trace("format_supplementary_data_entry")
+    accession_codes = get_accession_codes(state)
+    if check_step_completion("supplementary_file_check", state.datasets, accession_codes):
+        return Command(update={"main_messages": [update_progress_tracker(state)], "messages": [update_progress_tracker(state)]})
+    running_accession_codes = sorted(
+        [accession_code for accession_code in accession_codes if state.datasets[accession_code].steps["supplementary_file_check"].status == "running"]
+    )
+    accession_code = running_accession_codes[0]
+    dataset_state = state.datasets[accession_code]
+    running_supplementary_file_artifacts = _pending_supplementary_file_artifacts(state, accession_code)
     if not running_supplementary_file_artifacts:
         return Command(update={"main_messages": [update_progress_tracker(state)], "messages": [update_progress_tracker(state)]})
 
     return_dict = {"config": state.config.model_dump(), "datasets": {accession_code: dataset_state.model_dump()}}
     current_artifact = running_supplementary_file_artifacts[0]
-    return_dict = await format_individual_methylation_data(accession_code, return_dict, config, current_artifact, state.messages)
+    try:
+        return_dict = await format_individual_methylation_data(accession_code, return_dict, config, current_artifact, state.messages)
+    except ProbeColumnValidationError as e:
+        # A malformed matrix (e.g. probe IDs lost during formatting) must
+        # not silently enter the curated artifacts. Mark this file failed
+        # so formatting is not retried, and surface the error.
+        if return_dict["datasets"][accession_code]["supplementary_data"] is None:
+            return_dict["datasets"][accession_code]["supplementary_data"] = {}
+        return_dict["datasets"][accession_code]["supplementary_data"][current_artifact.sha256] = "failed"
+        file_name = os.path.basename(current_artifact.path)
+        return_dict["errors"] = [*state.errors, f"Supplementary file formatting failed for {accession_code} ({file_name}): {e}"]
+        deps_init = config["configurable"].get("deps")
+        if deps_init is not None and getattr(deps_init, "provenance", None) is not None:
+            provenance = deps_init.get_provenance(config["configurable"]["thread_id"])
+            if provenance is not None:
+                provenance.emit_error_raised(
+                    error_type="ProbeColumnValidationError",
+                    error_message=str(e)[:500],
+                    accession_code=accession_code,
+                    step="format_supplementary_data",
+                )
     return_dict["main_messages"] = [update_progress_tracker(state)]
     return_dict["messages"] = [update_progress_tracker(state)]
     mem_snap("node:format_supplementary_data:exit")
     return Command(update=return_dict)
 
 
-async def merge_supplementary_file_data(state: GeoIngestionSubgraphState, config: RunnableConfig) -> dict[str, Any]:
+async def merge_supplementary_file_data(state: GeoIngestionSubgraphState, config: RunnableConfig) -> Command:
     def _run():
         mem_snap("node:merge_supplementary:entry")
         accession_codes = get_accession_codes(state)
@@ -220,21 +263,50 @@ async def merge_supplementary_file_data(state: GeoIngestionSubgraphState, config
 
         return_dict: dict[str, Any] = {"config": state.config.model_dump(), "datasets": {accession_code: dataset_state.model_dump()}}
         pre_paths = {a.get("path", "") for a in return_dict["config"]["artifacts"]}
-        if len(formatted_supplementary_file_artifacts) == 1:
-            existing = formatted_supplementary_file_artifacts[0].path
-            if existing != methylation_dataframe_output_path:
-                try:
-                    os.link(existing, methylation_dataframe_output_path)
-                except OSError:
-                    import shutil
+        try:
+            if len(formatted_supplementary_file_artifacts) == 1:
+                existing = formatted_supplementary_file_artifacts[0].path
+                # Defense in depth: refuse to publish a pre-QC matrix whose
+                # columns do not look like Illumina probe IDs (e.g. stale
+                # proc feathers written before probe-column validation).
+                probe_columns = [c for c in inspect_feather_columns(existing) if c != "subject_id"]
+                validate_methylation_probe_columns(probe_columns)
+                if existing != methylation_dataframe_output_path:
+                    try:
+                        os.link(existing, methylation_dataframe_output_path)
+                    except OSError:
+                        import shutil
 
-                    shutil.copy2(existing, methylation_dataframe_output_path)
-        else:
-            formatted_datasets = [read_feather(artifact.path, index_name="subject_id") for artifact in formatted_supplementary_file_artifacts]
-            formatted_data = pd.concat(formatted_datasets, axis=0)
-            write_feather(formatted_data, methylation_dataframe_output_path, index_name="subject_id")
-            del formatted_datasets, formatted_data
-            gc.collect()
+                        shutil.copy2(existing, methylation_dataframe_output_path)
+            else:
+                formatted_datasets = [read_feather(artifact.path, index_name="subject_id") for artifact in formatted_supplementary_file_artifacts]
+                formatted_data = pd.concat(formatted_datasets, axis=0)
+                # Defense in depth: refuse to write a pre-QC matrix whose columns
+                # do not look like Illumina probe IDs (e.g. probe IDs lost during
+                # formatting of one of the source files).
+                validate_methylation_probe_columns(formatted_data.columns)
+                write_feather(formatted_data, methylation_dataframe_output_path, index_name="subject_id")
+                del formatted_datasets, formatted_data
+                gc.collect()
+        except ProbeColumnValidationError as e:
+            return_dict["datasets"][accession_code]["steps"]["supplementary_file_check"]["status"] = "failed"
+            return_dict["errors"] = [
+                *state.errors,
+                f"Refusing to write preqc_methylation_matrix for {accession_code}: {e}",
+            ]
+            deps_init = config["configurable"].get("deps")
+            if deps_init is not None and getattr(deps_init, "provenance", None) is not None:
+                provenance = deps_init.get_provenance(config["configurable"]["thread_id"])
+                if provenance is not None:
+                    provenance.emit_error_raised(
+                        error_type="ProbeColumnValidationError",
+                        error_message=str(e)[:500],
+                        accession_code=accession_code,
+                        step="merge_supplementary_data",
+                    )
+            return_dict["main_messages"] = [update_progress_tracker(state)]
+            return_dict["messages"] = [update_progress_tracker(state)]
+            return Command(update=return_dict)
 
         methylation_artifact = ArtifactRef.model_validate(
             {

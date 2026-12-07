@@ -271,6 +271,36 @@ class TestProvenanceLogger:
         assert e["event"] == "ValidationCompleted"
         assert e["parse_rate"] == 0.95
 
+    def test_emit_clock_selection_requested(self, logger, temp_log_path):
+        logger.emit_clock_selection_requested(
+            accession_code="GSE40279",
+            num_clocks=32,
+            step="review_clocks",
+        )
+        logger.close()
+        events = read_events(temp_log_path)
+        assert len(events) == 1
+        e = events[0]
+        assert e["event"] == "ClockSelectionRequested"
+        assert e["accession_code"] == "GSE40279"
+        assert e["num_clocks"] == 32
+        assert e["step"] == "review_clocks"
+
+    def test_emit_clock_selection_applied(self, logger, temp_log_path):
+        logger.emit_clock_selection_applied(
+            accession_code="GSE40279",
+            clocks=["horvath2013", "hannum"],
+            step="review_clocks",
+        )
+        logger.close()
+        events = read_events(temp_log_path)
+        assert len(events) == 1
+        e = events[0]
+        assert e["event"] == "ClockSelectionApplied"
+        assert e["accession_code"] == "GSE40279"
+        assert e["clocks"] == ["horvath2013", "hannum"]
+        assert e["step"] == "review_clocks"
+
     def test_multiple_events_ordered(self, logger, temp_log_path):
         logger.emit_run_started(
             provider="openai",

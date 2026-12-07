@@ -21,12 +21,15 @@ from ...contracts.qc import (
 from ...tools.qc.data_type_conversion import detect_data_type
 from ...tools.qc.workflow import run_all_qc
 from ...utils.helper import (
+    ProbeColumnValidationError,
     check_step_completion,
     consolidate_artifacts,
     get_accession_codes,
+    inspect_feather_columns,
     load_metadata_aligned_methylation_data,
     qc_progress,
     read_feather,
+    validate_methylation_probe_columns,
 )
 from ...utils.logging import setup_logger
 from ..graphs.deps import Deps
@@ -298,6 +301,29 @@ def quality_control_node(state: QualityControlSubgraphState, config: RunnableCon
         logger.info(f"Error: Missing preqc_methylation_data artifact for accession {accession_code}")
         state.errors.append(f"Missing preqc_methylation_data artifact for accession {accession_code}")
         return_dict["datasets"][accession_code]["steps"]["quality_control"]["status"] = "failed"
+        return Command(update=return_dict)
+
+    # Pre-flight: inspect the matrix schema (no data load) and refuse
+    # matrices whose columns do not look like Illumina probe IDs, so a
+    # malformed upstream artifact fails loudly instead of exhausting
+    # memory during the full load.
+    try:
+        preqc_probe_columns = [c for c in inspect_feather_columns(geo_data_path) if c != "subject_id"]
+        validate_methylation_probe_columns(preqc_probe_columns)
+    except ProbeColumnValidationError as e:
+        logger.info(f"Error: Pre-QC matrix validation failed for accession {accession_code}: {e}")
+        return_dict["errors"] = [*state.errors, f"Pre-QC matrix validation failed for accession {accession_code}: {e}"]
+        return_dict["datasets"][accession_code]["steps"]["quality_control"]["status"] = "failed"
+        deps_init = config["configurable"].get("deps")
+        if deps_init is not None and getattr(deps_init, "provenance", None) is not None:
+            provenance = deps_init.get_provenance(config["configurable"]["thread_id"])
+            if provenance is not None:
+                provenance.emit_error_raised(
+                    error_type="ProbeColumnValidationError",
+                    error_message=str(e)[:500],
+                    accession_code=accession_code,
+                    step="quality_control",
+                )
         return Command(update=return_dict)
 
     qc_results = run_all_qc(

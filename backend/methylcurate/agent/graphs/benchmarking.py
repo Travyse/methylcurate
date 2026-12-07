@@ -6,6 +6,7 @@ from ...utils.helper import get_accession_codes
 from ..nodes.benchmarking import (
     benchmarking_node,
     clock_retrieval_node,
+    clock_selection_review_node,
     summarize_benchmarking_results,
 )
 from ..state.models import BenchmarkingSubgraphState
@@ -40,11 +41,13 @@ def route_clock_prediction_node(state: BenchmarkingSubgraphState) -> str:
 def build_benchmarking_graph() -> StateGraph:
     g = StateGraph(BenchmarkingSubgraphState)
 
+    g.add_node("clock_selection_review_node", clock_selection_review_node)
     g.add_node("clock_retrieval_node", clock_retrieval_node)
     g.add_node("clock_prediction_node", benchmarking_node)
     g.add_node("prediction_summarization_node", summarize_benchmarking_results)
 
-    g.add_edge(START, "clock_retrieval_node")
+    g.add_edge(START, "clock_selection_review_node")
+    g.add_edge("clock_selection_review_node", "clock_retrieval_node")
     g.add_conditional_edges(
         "clock_retrieval_node",
         route_clock_retrieval_node,

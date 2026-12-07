@@ -12,6 +12,7 @@ import json
 import os
 import re
 import threading
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -407,6 +408,34 @@ class ProvenanceLogger:
             "QCParametersApplied",
             accession_code=accession_code,
             parameters=parameters,
+            step=step,
+        )
+
+    def emit_clock_selection_requested(
+        self,
+        *,
+        accession_code: str | None,
+        num_clocks: int,
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "ClockSelectionRequested",
+            accession_code=accession_code,
+            num_clocks=num_clocks,
+            step=step,
+        )
+
+    def emit_clock_selection_applied(
+        self,
+        *,
+        accession_code: str | None,
+        clocks: Sequence[str],
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "ClockSelectionApplied",
+            accession_code=accession_code,
+            clocks=clocks,
             step=step,
         )
 

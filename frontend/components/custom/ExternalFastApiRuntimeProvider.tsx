@@ -52,6 +52,12 @@ import {
   safeParseQCReviewSubmission,
 } from "@/components/tool-ui/qc-review/schema";
 
+import { ClockSelection } from "@/components/tool-ui/clock-selection";
+import {
+  safeParseSerializableClockSelection,
+  safeParseClockSelectionSubmission,
+} from "@/components/tool-ui/clock-selection/schema";
+
 /* ----------------------------
  * Toolkit
  * ---------------------------- */
@@ -211,6 +217,40 @@ export const toolkit: Toolkit = {
               void addResult?.({
                 action: submission.action,
                 values: submission.values,
+              });
+            }}
+          />
+          <br />
+        </div>
+      );
+    },
+  },
+  clockSelection: {
+    type: "backend",
+    render: ({ args, toolCallId, result, addResult }) => {
+      const rawArgs = args as Record<string, unknown> | undefined;
+      const parsedArgs = safeParseSerializableClockSelection({
+        ...(rawArgs ?? {}),
+        id: (rawArgs?.id as string) ?? `clock-selection-${toolCallId}`,
+      });
+      if (!parsedArgs) return null;
+      if (result) {
+        const choice = safeParseClockSelectionSubmission(result);
+        return (
+          <div>
+            <ClockSelection {...parsedArgs} choice={choice} />
+            <br />
+          </div>
+        );
+      }
+      return (
+        <div>
+          <ClockSelection
+            {...parsedArgs}
+            onSubmit={(submission) => {
+              void addResult?.({
+                action: submission.action,
+                clocks: submission.clocks,
               });
             }}
           />
@@ -463,6 +503,9 @@ function toThreadMessageLike(m: LCMsg): ThreadMessageLike {
       args = { ...m.artifact };
       result = submittedResult;
     } else if (toolName === "qcReview") {
+      args = { ...m.artifact };
+      result = submittedResult;
+    } else if (toolName === "clockSelection") {
       args = { ...m.artifact };
       result = submittedResult;
     } else if (toolName === "requestApproval") {
@@ -785,10 +828,14 @@ export function ExternalFastApiRuntimeProvider({
           setIsRunning(true);
           try {
             const cur = await loadState(tid).catch(() => []);
-            // The harmonization review and QC review cards keep their receipt
-            // state after addResult; other tools swap in an optimistic
-            // approval card.
-            if (toolName !== "harmonizationReview" && toolName !== "qcReview") {
+            // The harmonization review, QC review, and clock selection cards
+            // keep their receipt state after addResult; other tools swap in
+            // an optimistic approval card.
+            if (
+              toolName !== "harmonizationReview" &&
+              toolName !== "qcReview" &&
+              toolName !== "clockSelection"
+            ) {
               setMessages((cur) => upsertById(cur, [set_approval as LCMsg]));
             }
 
