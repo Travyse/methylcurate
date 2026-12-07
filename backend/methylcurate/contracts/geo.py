@@ -1,3 +1,5 @@
+import os
+from collections.abc import Sequence
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
@@ -91,7 +93,7 @@ class GEODownloadBatchResult(BaseModel):
     Model representing the result of a batch GEO download, including individual download results, overall batch status, and any warnings.
 
     Attributes:
-        results (List[GEODownloadResult]): List of individual GEO download results.
+        results (List[GEODownloadResult]): List of individual download results.
         batch_status (Literal["success", "partial", "failed"]): Overall status of the batch download.
         warnings (List[NonEmptyStr]): List of warning messages, if any.
     """
@@ -99,6 +101,66 @@ class GEODownloadBatchResult(BaseModel):
     results: list[GEODownloadResult]
     batch_status: Literal["success", "partial", "failed"]
     warnings: list[NonEmptyStr] = Field(default_factory=list)
+
+
+# ----------------------------
+# Supplementary File Selection Review Contracts
+# ----------------------------
+
+
+class SupplementaryFileOption(BaseModel):
+    """
+    One selectable supplementary file rendered on the supplementary file selection card.
+
+    Attributes:
+        id (NonEmptyStr): The supplementary file basename, used as the selection id.
+        label (NonEmptyStr): Human-readable display name for the file.
+        description (str | None): Optional hint shown under the label.
+    """
+
+    id: NonEmptyStr
+    label: NonEmptyStr
+    description: str | None = None
+
+
+def build_supplementary_file_options(supplementary_files: Sequence[str]) -> list[SupplementaryFileOption]:
+    """
+    Build the supplementary file selection card options, one per file.
+
+    Args:
+        supplementary_files: The supplementary file paths offered for selection.
+
+    Returns:
+        One SupplementaryFileOption per file, sorted by id for deterministic card ordering.
+    """
+    options = [SupplementaryFileOption(id=os.path.basename(file), label=os.path.basename(file)) for file in supplementary_files]
+    return sorted(options, key=lambda option: option.id)
+
+
+class SupplementaryFileSelectionSubmission(BaseModel):
+    """
+    The validated human submission for the supplementary file selection review.
+
+    Attributes:
+        action: The review action, either "confirm" to download the selected files
+            or "skip" to skip the dataset.
+        selections: The selected supplementary file basenames. Must be non-empty
+            when action is "confirm" and empty when action is "skip".
+    """
+
+    action: Literal["confirm", "skip"]
+    selections: list[NonEmptyStr] = Field(default_factory=list, description="Selected supplementary file basenames")
+
+    @model_validator(mode="after")
+    def validate_selections_match_action(self):
+        """Ensure the selection list is consistent with the submitted action."""
+        if len(set(self.selections)) != len(self.selections):
+            raise ValueError("selections must not contain duplicates")
+        if self.action == "confirm" and len(self.selections) < 1:
+            raise ValueError("selections must contain at least one file when action is 'confirm'")
+        if self.action == "skip" and self.selections:
+            raise ValueError("selections must be empty when action is 'skip'")
+        return self
 
 
 # ----------------------------

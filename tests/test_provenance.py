@@ -301,6 +301,38 @@ class TestProvenanceLogger:
         assert e["clocks"] == ["horvath2013", "hannum"]
         assert e["step"] == "review_clocks"
 
+    def test_emit_supplementary_selection_requested(self, logger, temp_log_path):
+        logger.emit_supplementary_selection_requested(
+            accession_code="GSE40279",
+            num_options=3,
+            step="check_valid_dataset",
+        )
+        logger.close()
+        events = read_events(temp_log_path)
+        assert len(events) == 1
+        e = events[0]
+        assert e["event"] == "SupplementarySelectionRequested"
+        assert e["accession_code"] == "GSE40279"
+        assert e["num_options"] == 3
+        assert e["step"] == "check_valid_dataset"
+
+    def test_emit_supplementary_selection_applied(self, logger, temp_log_path):
+        logger.emit_supplementary_selection_applied(
+            accession_code="GSE40279",
+            action="confirm",
+            selections=["GSE40279_beta.txt", "GSE40279_proc.csv"],
+            step="check_valid_dataset",
+        )
+        logger.close()
+        events = read_events(temp_log_path)
+        assert len(events) == 1
+        e = events[0]
+        assert e["event"] == "SupplementarySelectionApplied"
+        assert e["accession_code"] == "GSE40279"
+        assert e["action"] == "confirm"
+        assert e["selections"] == ["GSE40279_beta.txt", "GSE40279_proc.csv"]
+        assert e["step"] == "check_valid_dataset"
+
     def test_multiple_events_ordered(self, logger, temp_log_path):
         logger.emit_run_started(
             provider="openai",

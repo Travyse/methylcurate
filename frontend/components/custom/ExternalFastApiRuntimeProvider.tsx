@@ -31,9 +31,6 @@ import { ToolUI, createResultToolRenderer } from "@/components/tool-ui/shared";
 import { Plan } from "@/components/tool-ui/plan";
 import { safeParseSerializablePlan } from "@/components/tool-ui/plan/schema";
 
-import { OptionList } from "@/components/tool-ui/option-list";
-import { safeParseSerializableOptionList } from "@/components/tool-ui/option-list/schema";
-
 import { ProgressTracker } from "@/components/tool-ui/progress-tracker";
 import { safeParseSerializableProgressTracker } from "@/components/tool-ui/progress-tracker/schema";
 
@@ -57,6 +54,12 @@ import {
   safeParseSerializableClockSelection,
   safeParseClockSelectionSubmission,
 } from "@/components/tool-ui/clock-selection/schema";
+
+import { SupplementaryFileSelection } from "@/components/tool-ui/supplementary-file-selection";
+import {
+  safeParseSerializableSupplementaryFileSelection,
+  safeParseSupplementaryFileSelectionSubmission,
+} from "@/components/tool-ui/supplementary-file-selection/schema";
 
 /* ----------------------------
  * Toolkit
@@ -95,47 +98,35 @@ export const toolkit: Toolkit = {
   geoSupplementaryFileSelection: {
     type: "backend",
     render: ({ args, toolCallId, result, addResult }) => {
-      console.log("[geoSupplementaryFileSelection render]", {
-        toolCallId,
-        hasArgs: Boolean(args),
-        hasResult: Boolean(result),
-        hasAddResult: Boolean(addResult),
-      });
       const rawArgs = args as Record<string, unknown> | undefined;
-      const parsedArgs = safeParseSerializableOptionList({
+      const parsedArgs = safeParseSerializableSupplementaryFileSelection({
         ...(rawArgs ?? {}),
-        id: (rawArgs?.id as string) ?? `format-selection-${toolCallId}`,
+        id:
+          (rawArgs?.id as string) ??
+          `supplementary-file-selection-${toolCallId}`,
       });
       if (!parsedArgs) return null;
-      return result ? (
+      if (result) {
+        const choice = safeParseSupplementaryFileSelectionSubmission(result);
+        return (
+          <div className="mt-[5px]">
+            <SupplementaryFileSelection {...parsedArgs} choice={choice} />
+            <br />
+          </div>
+        );
+      }
+      return (
         <div>
-          <br />
-          <OptionList
+          <SupplementaryFileSelection
             {...parsedArgs}
-            value={undefined}
-            choice={
-              result.action === "confirm" ? result.data?.selections : undefined
-            }
-          />
-        </div>
-      ) : (
-        <div>
-          <br />
-          <OptionList
-            {...parsedArgs}
-            value={undefined}
-            onAction={(actionId, selection) => {
-              console.log("[OPtionList] onAction", { actionId, selection });
-              if (actionId === "skip") {
-                void addResult?.({ action: "skip", data: null });
-              } else if (actionId === "confirm") {
-                void addResult?.({
-                  action: "confirm",
-                  data: { selections: selection },
-                });
-              }
+            onSubmit={(submission) => {
+              void addResult?.({
+                action: submission.action,
+                selections: submission.selections,
+              });
             }}
           />
+          <br />
         </div>
       );
     },
@@ -169,7 +160,7 @@ export const toolkit: Toolkit = {
       if (result) {
         const choice = safeParseHarmonizationReviewSubmission(result);
         return (
-          <div>
+          <div className="mt-[5px]">
             <HarmonizationReview {...parsedArgs} choice={choice} />
             <br />
           </div>
@@ -203,7 +194,7 @@ export const toolkit: Toolkit = {
       if (result) {
         const choice = safeParseQCReviewSubmission(result);
         return (
-          <div>
+          <div className="mt-[5px]">
             <QCReview {...parsedArgs} choice={choice} />
             <br />
           </div>
@@ -237,7 +228,7 @@ export const toolkit: Toolkit = {
       if (result) {
         const choice = safeParseClockSelectionSubmission(result);
         return (
-          <div>
+          <div className="mt-[5px]">
             <ClockSelection {...parsedArgs} choice={choice} />
             <br />
           </div>
@@ -828,13 +819,14 @@ export function ExternalFastApiRuntimeProvider({
           setIsRunning(true);
           try {
             const cur = await loadState(tid).catch(() => []);
-            // The harmonization review, QC review, and clock selection cards
-            // keep their receipt state after addResult; other tools swap in
-            // an optimistic approval card.
+            // The harmonization review, QC review, clock selection, and
+            // supplementary file selection cards keep their receipt state
+            // after addResult; other tools swap in an optimistic approval card.
             if (
               toolName !== "harmonizationReview" &&
               toolName !== "qcReview" &&
-              toolName !== "clockSelection"
+              toolName !== "clockSelection" &&
+              toolName !== "geoSupplementaryFileSelection"
             ) {
               setMessages((cur) => upsertById(cur, [set_approval as LCMsg]));
             }

@@ -439,6 +439,36 @@ class ProvenanceLogger:
             step=step,
         )
 
+    def emit_supplementary_selection_requested(
+        self,
+        *,
+        accession_code: str | None,
+        num_options: int,
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "SupplementarySelectionRequested",
+            accession_code=accession_code,
+            num_options=num_options,
+            step=step,
+        )
+
+    def emit_supplementary_selection_applied(
+        self,
+        *,
+        accession_code: str | None,
+        action: str,
+        selections: Sequence[str],
+        step: str | None = None,
+    ) -> None:
+        self._emit(
+            "SupplementarySelectionApplied",
+            accession_code=accession_code,
+            action=action,
+            selections=selections,
+            step=step,
+        )
+
     def emit_validation_completed(
         self,
         *,

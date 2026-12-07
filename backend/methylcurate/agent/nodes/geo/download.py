@@ -7,6 +7,7 @@ __all__ = [
 ]
 
 import asyncio
+import hashlib
 import os
 from datetime import UTC, datetime
 from typing import Any
@@ -14,12 +15,17 @@ from typing import Any
 from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, interrupt
+from pydantic import ValidationError
 
 from ....contracts.common import ArtifactRef
-from ....contracts.geo import GEODownloadBatchInput
+from ....contracts.geo import (
+    GEODownloadBatchInput,
+    SupplementaryFileOption,
+    SupplementaryFileSelectionSubmission,
+    build_supplementary_file_options,
+)
 from ....tools.geo import download_geo_datasets, get_platform_metadata, parallel_downloads
 from ....utils.helper import (
-    _get_supplementary_file_id,
     check_step_completion,
     consolidate_artifacts,
     get_accession_codes,
@@ -29,6 +35,7 @@ from ....utils.helper import (
 from ....utils.memory import collect as mem_collect
 from ....utils.memory import init_tracker
 from ....utils.memory import snapshot as mem_snap
+from ...graphs.deps import Deps
 from ...state.models import GeoDatasetState, GeoIngestionSubgraphState
 
 
@@ -288,42 +295,151 @@ def check_platforms_used(state: GeoIngestionSubgraphState, config: RunnableConfi
     return Command(update=return_dict)
 
 
-def _check_if_data_present(artifacts: list[Any], return_dict: dict[str, Any]) -> dict[str, Any]:
+SUPPLEMENTARY_SELECTION_TITLE = "Supplementary File Selection"
+SUPPLEMENTARY_SELECTION_DESCRIPTION = (
+    "This dataset's GSM samples do not include usable data tables. Select which "
+    "supplementary files to download as the methylation data. Processed files often "
+    "have Beta or Proc in the file name and are .txt, .csv, or .tsv files. "
+    "Alternatively, skip this dataset."
+)
+SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT = (
+    "This GEO dataset requires you to select the data files. Here are the available "
+    "supplementary files below. We suggest selecting the files that look like they "
+    "are processed (often will have Beta or Proc in the file name, will be .txt, "
+    ".csv, or .tsv files). You can also skip this dataset."
+)
+
+
+def _build_supplementary_selection_review_id(state: GeoIngestionSubgraphState, accession_code: str) -> str:
+    """Build a deterministic review card id stable across interrupt and resume.
+
+    Args:
+        state: The current state of the GEO ingestion subgraph.
+        accession_code: The accession code covered by the review.
+
+    Returns:
+        A deterministic SHA-256 hash identifying the review card.
+    """
+    m = hashlib.sha256()
+    m.update(state.run_id.encode("utf-8"))
+    m.update(b"supplementary_file_selection")
+    m.update(accession_code.encode("utf-8"))
+    return m.hexdigest()
+
+
+def _submission_matches_options(submission: SupplementaryFileSelectionSubmission, options: list[SupplementaryFileOption]) -> bool:
+    """Return True when every submitted selection targets an offered option.
+
+    Guards against resuming a pending review with selections from a different card
+    (e.g., a stale resubmission).
+
+    Args:
+        submission: The parsed human review submission.
+        options: The offered supplementary file options.
+
+    Returns:
+        True when every submitted selection id matches an offered option id.
+    """
+    option_ids = {option.id for option in options}
+    return all(selection in option_ids for selection in submission.selections)
+
+
+def _supplementary_file_selection_review(
+    state: GeoIngestionSubgraphState,
+    config: RunnableConfig,
+    *,
+    accession_code: str,
+    supplementary_files: list[str],
+) -> SupplementaryFileSelectionSubmission:
+    """Pause for human selection of the supplementary data files.
+
+    Builds a typed review card with one option per supplementary file and
+    interrupts so the user can select files to download or skip the dataset. On
+    resume, the submitted selections are validated against the supplementary file
+    selection contract and checked against the offered options before the
+    workflow continues.
+
+    Args:
+        state: The current state of the GEO ingestion subgraph.
+        config: The configuration for the runnable, carrying the deps.
+        accession_code: The GEO accession code the review covers.
+        supplementary_files: The supplementary file paths offered for selection.
+
+    Returns:
+        The validated human review submission.
+    """
+    options = build_supplementary_file_options(supplementary_files)
+    review_id = _build_supplementary_selection_review_id(state, accession_code)
+    payload = {
+        "id": review_id,
+        "title": SUPPLEMENTARY_SELECTION_TITLE,
+        "description": SUPPLEMENTARY_SELECTION_DESCRIPTION,
+        "options": [option.model_dump() for option in options],
+        "actions": [
+            {"id": "skip", "label": "Skip this dataset"},
+            {"id": "confirm", "label": "Confirm selection"},
+        ],
+    }
+    tool_message = ToolMessage(
+        id=review_id,
+        content=SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT,
+        tool_call_id=review_id,
+        artifact=payload,
+        additional_kwargs={
+            "name": "geoSupplementaryFileSelection",
+            "created_at": datetime.now(UTC).isoformat(),
+        },
+    )
+
+    deps: Deps | None = config["configurable"].get("deps")  # type: ignore[assignment]
+    if deps is not None and deps.provenance is not None:
+        prov = deps.get_provenance(config["configurable"].get("thread_id", ""))
+        if prov is not None:
+            prov.emit_supplementary_selection_requested(
+                accession_code=accession_code,
+                num_options=len(options),
+                step="check_valid_dataset",
+            )
+
+    selection = interrupt(tool_message.model_dump())
+    attempts = 0
+    while True:
+        try:
+            submission_data = selection.get("data", {}) if isinstance(selection, dict) else {}
+            submission = SupplementaryFileSelectionSubmission.model_validate(submission_data)
+            if not _submission_matches_options(submission, options):
+                raise ValueError("submitted selections do not match any offered supplementary files")
+            break
+        except (ValidationError, ValueError):
+            attempts += 1
+            if attempts >= 3:
+                raise
+            selection = interrupt(tool_message.model_dump())
+
+    if deps is not None and deps.provenance is not None:
+        prov = deps.get_provenance(config["configurable"].get("thread_id", ""))
+        if prov is not None:
+            prov.emit_supplementary_selection_applied(
+                accession_code=accession_code,
+                action=submission.action,
+                selections=submission.selections,
+                step="check_valid_dataset",
+            )
+    return submission
+
+
+def _check_if_data_present(
+    artifacts: list[Any], return_dict: dict[str, Any], state: GeoIngestionSubgraphState, config: RunnableConfig
+) -> dict[str, Any]:
     accession_code = list(return_dict["datasets"].keys())[0]
     methylation_data_path = next((a for a in artifacts if a.accession_code == accession_code and a.kind == "preqc_methylation_data"), None)
     feather_size = os.path.getsize(methylation_data_path.path)  # type: ignore
     if feather_size < 2048:
         supplementary_files = return_dict["datasets"][accession_code].get("supplementary_files", [])
         if supplementary_files:
-            hash = _get_supplementary_file_id(supplementary_files, accession_code)
-            selection = interrupt(
-                ToolMessage(
-                    id=hash,
-                    content=(
-                        "This GEO dataset requires you to select the datasets. Here are some files below. "
-                        "We suggest selecting the datasets that look like they are processed "
-                        "(often will have Beta or Proc in the file name, will be .txt, .csv, or .tsv files.)"
-                    ),
-                    tool_call_id=hash,
-                    artifact={
-                        "id": hash,
-                        "options": [
-                            {"id": os.path.basename(supplementary_file), "label": os.path.basename(supplementary_file)}
-                            for supplementary_file in supplementary_files
-                        ],
-                        "actions": [
-                            {"id": "skip", "label": "Skip this dataset"},
-                            {"id": "confirm", "label": "Confirm selection"},
-                        ],
-                    },
-                    additional_kwargs={
-                        "name": "geoSupplementaryFileSelection",
-                        "created_at": datetime.now(UTC).isoformat(),
-                    },
-                ).model_dump()
-            )
+            submission = _supplementary_file_selection_review(state, config, accession_code=accession_code, supplementary_files=supplementary_files)
 
-            if selection["data"]["action"] == "skip":
+            if submission.action == "skip":
                 return_dict["datasets"][accession_code]["status"] = "completed"
                 return_dict["datasets"][accession_code]["steps"]["check_valid_dataset"] = set_step_status(
                     status="completed", step=return_dict["datasets"][accession_code]["steps"]["check_valid_dataset"]
@@ -334,7 +450,8 @@ def _check_if_data_present(artifacts: list[Any], return_dict: dict[str, Any]) ->
                     "and user chose to skip after being prompted with available supplementary files."
                 )
             else:
-                selections = [s for s in supplementary_files if any(y in s for y in selection["data"]["data"]["selections"])]
+                file_by_basename = {os.path.basename(file): file for file in supplementary_files}
+                selections = [file_by_basename[selection_id] for selection_id in submission.selections]
                 return_dict["_supplementary_selections"] = selections
                 return_dict["_supplementary_destdir"] = return_dict["datasets"][accession_code]["output_dir"]
                 return_dict["_interrupted"] = True
@@ -389,7 +506,7 @@ async def check_data_presence(state: GeoIngestionSubgraphState, config: Runnable
         "config": state.config.model_dump(),
         "datasets": {current_accession_code: state.datasets[current_accession_code].model_dump()},
     }
-    return_dict = _check_if_data_present(artifacts, return_dict)
+    return_dict = _check_if_data_present(artifacts, return_dict, state, config)
 
     selections = return_dict.pop("_supplementary_selections", None)
     destdir = return_dict.pop("_supplementary_destdir", None)
