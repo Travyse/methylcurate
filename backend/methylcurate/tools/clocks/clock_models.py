@@ -83,7 +83,7 @@ class CorticalAge:
 
     def predict(self, dnam, pheno=None, user_imputation=None):
         """
-        Runs the PCBrainAge prediction pipeline.
+        Runs the CorticalAge prediction pipeline.
 
         :param dnam: pd.DataFrame (Samples as rows, CpGs as columns)
         :param pheno: pd.DataFrame, optional (Phenotype data to append results to)

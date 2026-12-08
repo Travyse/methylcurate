@@ -283,18 +283,18 @@ class StreamingRunner:
         return None
 
     def _populate_main_datasets(self, artifacts: list[Any]) -> dict[str, Any]:
-        accession_codes = sorted(set(a.accession_code for a in artifacts if hasattr(a, "accession_code")))
+        accession_codes = sorted({a.accession_code for a in artifacts if getattr(a, "accession_code", None)})
         step_statuses = {accession_code: {} for accession_code in accession_codes}
-        all_geo_completed = [a for a in artifacts if a.kind == "preqc_methylation_data"]
+        all_geo_completed = [a for a in artifacts if a.kind == "preqc_methylation_data" and a.accession_code]
         for a in all_geo_completed:
             accession_code = a.accession_code
             step_statuses[accession_code]["geo_retrieval"] = StepStatus(status="completed")
-        all_qc_completed = [a for a in artifacts if a.kind == "postqc_methylation_data"]
+        all_qc_completed = [a for a in artifacts if a.kind == "postqc_methylation_data" and a.accession_code]
         for a in all_qc_completed:
             accession_code = a.accession_code
             step_statuses[accession_code]["quality_control"] = StepStatus(status="completed")
 
-        all_benchmarking_completed = [a for a in artifacts if a.kind == "benchmark_summary"]
+        all_benchmarking_completed = [a for a in artifacts if a.kind == "benchmark_summary" and a.accession_code]
         for a in all_benchmarking_completed:
             accession_code = a.accession_code
             step_statuses[accession_code]["benchmarking"] = StepStatus(status="completed")

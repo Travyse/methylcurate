@@ -20,5 +20,6 @@ tests
 .github
 CHANGELOG
 scripts
+data
 .opencode
 compose.yaml

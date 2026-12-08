@@ -9,6 +9,8 @@ services:
       - ./backend:/app/backend
       - ./pyproject.toml:/app/pyproject.toml
       - outputs:/app/outputs
+      # Clock model pickles built on the host by scripts/build_clock_models.py:
+      - ./data:/app/data:ro
       # To use a custom LLM config file, uncomment and place llm_config.yml next to compose.yaml:
       # - ./llm_config.example.yml:/app/llm_config.yml:ro
       # To use a custom QC config file, uncomment and place qc_config.yml next to compose.yaml:

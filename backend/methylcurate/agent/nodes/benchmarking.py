@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from datetime import UTC, datetime
+from typing import Any
 
 import pandas as pd
 import pyaging as pya
@@ -27,6 +28,7 @@ from ...tools.clocks.inference import (
     compute_pearson_r,
     get_dataset_predictions,
     get_extraction_protocol,
+    get_harmonized_control_label,
     get_metadata_dataframe,
     make_internal_clock_predictions,
 )
@@ -100,6 +102,30 @@ def _get_harmonized_full_data_if_available(
     metadata_df.drop(columns=["Subject"], inplace=True, errors="ignore")
     metadata_columns = metadata_df.columns.tolist()
     return metadata_df.merge(methylation_df, left_index=True, right_index=True), metadata_columns
+
+
+def _skip_clock_with_error(state: BenchmarkingSubgraphState, return_dict: dict[str, Any], clock: str, message: str) -> Command:
+    """Drop an unavailable clock from the benchmarking run and surface a recoverable error.
+
+    Removes the clock from config.clock_list so the clock retrieval router no
+    longer schedules it, appends the message to the state errors, and returns
+    the node update. This lets benchmarking continue with the remaining clocks
+    instead of crashing the runner.
+
+    Args:
+        state: Current benchmarking subgraph state.
+        return_dict: Node update dictionary under construction.
+        clock: Name of the clock to drop.
+        message: User-facing error message describing why the clock is unavailable.
+
+    Returns:
+        Command updating config, errors, and progress messages.
+    """
+    return_dict["config"]["clock_list"] = [c for c in state.config.clock_list if c.lower() != clock.lower()]
+    return_dict["errors"] = [*state.errors, message]
+    return_dict["messages"] = [benchmarking_progress(state)]
+    return_dict["main_messages"] = [benchmarking_progress(state)]
+    return Command(update=return_dict)
 
 
 CLOCK_SELECTION_TITLE = "Aging Clock Selection"
@@ -257,15 +283,23 @@ def clock_retrieval_node(state: BenchmarkingSubgraphState, config: RunnableConfi
     logger.info(f"Retrieving clock: {clock}")
     if clock.lower() in {"corticalage", "pcbrainage"}:
         model_dir = os.path.join(str(PROJECT_ROOT), "data")
+        model_path = os.path.join(model_dir, f"{clock.lower()}_model.pkl")
+        if not os.path.isfile(model_path):
+            message = (
+                f"Model file for clock {clock} was not found at {model_path}. "
+                "Build the missing clock models by running scripts/build_clock_models.py from the repository root."
+            )
+            logger.error(message)
+            return _skip_clock_with_error(state, return_dict, clock, message)
         logger.info(f"Looking for {clock.lower()} in {model_dir}")
         artifacts.append(
             ArtifactRef.model_validate(
                 {
-                    "path": os.path.join(model_dir, f"{clock.lower()}_model.pkl"),
+                    "path": model_path,
                     "kind": "clock",
                     "accession_code": None,
-                    "sha256": compute_sha256(os.path.join(model_dir, f"{clock.lower()}_model.pkl"), is_path=True),
-                    "bytes": os.path.getsize(os.path.join(model_dir, f"{clock.lower()}_model.pkl")),
+                    "sha256": compute_sha256(model_path, is_path=True),
+                    "bytes": os.path.getsize(model_path),
                     "created_at": datetime.now(UTC).isoformat(),
                 }
             )
@@ -302,7 +336,9 @@ def clock_retrieval_node(state: BenchmarkingSubgraphState, config: RunnableConfi
             )
         )
     except Exception as e:
-        logger.error(f"Error loading clock {clock} from pre-existing inference: {e}")
+        message = f"Clock {clock} could not be retrieved and will be skipped for this run: {e}"
+        logger.error(message)
+        return _skip_clock_with_error(state, return_dict, clock, message)
 
     if artifacts:
         return_dict["config"]["artifacts"] = consolidate_artifacts(state.config.artifacts, artifacts)
@@ -475,6 +511,7 @@ def summarize_benchmarking_results(state: BenchmarkingSubgraphState, config: Run
     }
 
     all_healthy_predictions = []
+    skipped_datasets = []
 
     for accession_code in accession_codes:
         try:
@@ -484,14 +521,23 @@ def summarize_benchmarking_results(state: BenchmarkingSubgraphState, config: Run
             logger.warning(f"Skipping dataset {accession_code} in summary: {e}")
             continue
 
-        control_label = extraction_protocol["disease_status"]["extraction"]["control_value"]
+        control_label = get_harmonized_control_label(accession_code, state.config.artifacts, extraction_protocol)
         healthy_subset = prediction_df[prediction_df["Disease_Status"] == control_label].copy()
         if not healthy_subset.empty:
             all_healthy_predictions.append(healthy_subset)
 
-        mae_df = compute_mae(prediction_df, extraction_protocol, clocks=state.config.clock_list)
-        medae_df = compute_medae(prediction_df, extraction_protocol, clocks=state.config.clock_list)
-        pearson_r_df = compute_pearson_r(prediction_df, extraction_protocol, clocks=state.config.clock_list)
+        mae_df = compute_mae(prediction_df, extraction_protocol, clocks=state.config.clock_list, control_label=control_label)
+        medae_df = compute_medae(prediction_df, extraction_protocol, clocks=state.config.clock_list, control_label=control_label)
+        pearson_r_df = compute_pearson_r(prediction_df, extraction_protocol, clocks=state.config.clock_list, control_label=control_label)
+
+        if mae_df.empty or medae_df.empty or pearson_r_df.empty:
+            message = (
+                f"Skipped dataset {accession_code} in the benchmark summary: no clock had at least two "
+                f"healthy control samples with valid predictions (control label {control_label!r})."
+            )
+            logger.warning(message)
+            skipped_datasets.append(message)
+            continue
 
         merged = mae_df.merge(medae_df, on=["Accession_Code", "Clock"]).merge(pearson_r_df, on=["Accession_Code", "Clock"])
         for _, row in merged.iterrows():
@@ -540,6 +586,10 @@ def summarize_benchmarking_results(state: BenchmarkingSubgraphState, config: Run
     message_text = (
         f"We benchmarked {len(state.config.clock_list)} clocks on {len(accession_codes)} datasets from GEO. Here is a summary of their performance:"
     )
+    if skipped_datasets:
+        message_text += (
+            f" {len(skipped_datasets)} dataset(s) were skipped because no clock had enough healthy control samples with valid predictions."
+        )
     payload["message"] = message_text
     payload_hash = _create_hash(accession_codes, "benchmark_summary")
     message = ToolMessage(
@@ -556,8 +606,10 @@ def summarize_benchmarking_results(state: BenchmarkingSubgraphState, config: Run
     progress_update = benchmarking_progress(state)
     logger.info(f"\nFinal progress update message: {json.dumps(progress_update.model_dump(), indent=4)}\n")
 
-    return_dict = {
+    return_dict: dict[str, Any] = {
         "main_messages": [message, progress_update],
         "messages": [message, progress_update],
     }
+    if skipped_datasets:
+        return_dict["warnings"] = [*state.warnings, *skipped_datasets]
     return Command(update=return_dict)

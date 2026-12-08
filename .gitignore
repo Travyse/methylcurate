@@ -36,6 +36,7 @@ coverage.xml
 llm_config.yml
 qc_config.yml
 local_compose.yaml
+examples/
 
 # uv
 #   Generally recommended to include uv.lock in version control for
@@ -59,6 +60,9 @@ site/
 # IDE files
 # .idea/
 # .vscode/
+
+# Clock model pickles and runtime data (built via scripts/build_clock_models.py)
+data/
 
 # macOS
 .DS_Store

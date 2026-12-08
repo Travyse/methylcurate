@@ -9,6 +9,8 @@ services:
       - /Users/travyse/Documents/Research/Agentic-AI/methylcurate/backend:/app/backend
       - /Users/travyse/Documents/Research/Agentic-AI/methylcurate/pyproject.toml:/app/pyproject.toml
       - "/Volumes/My Passport/methylcurate/glm_5_3:/app/outputs"
+      # Clock model pickles built on the host by scripts/build_clock_models.py:
+      - ../../../../data:/app/data:ro
       # To use a custom LLM config file, uncomment and place llm_config.yml next to compose.yaml:
       - "/Users/travyse/Documents/Research/Agentic-AI/methylcurate/notebooks/experiments/configs/glm_5_3/llm_config.yml:/app/llm_config.yml:ro"
       # To use a shared persistent GEO download cache, uncomment:

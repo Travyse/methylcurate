@@ -4,9 +4,11 @@ import os
 import pandas as pd
 import pytest
 from langchain_core.messages import HumanMessage
+from methylcurate.agent.nodes import benchmarking as benchmarking_nodes
 from methylcurate.agent.nodes.benchmarking import (
     _get_harmonized_full_data_if_available,
     _get_harmonized_metadata,
+    clock_retrieval_node,
     summarize_benchmarking_results,
 )
 from methylcurate.agent.state.models import (
@@ -176,3 +178,204 @@ class TestSummarizeBenchmarkingResults:
         assert {row["accession_code"] for row in horvath_rows} == {"GSE12345", "Overall"}
 
         assert all(row["clock"] != "dunedinpace" for row in rows)
+
+    def test_summary_uses_harmonized_control_label(self, tmp_path):
+        analysis_dir = os.path.join(str(tmp_path), "analysis")
+        os.makedirs(analysis_dir, exist_ok=True)
+
+        def _write_predictions(path):
+            _make_predictions_df().to_csv(path, index=True)
+
+        def _write_protocol(path):
+            with open(path, "w") as f:
+                json.dump({"disease_status": {"extraction": {"control_value": "control"}}}, f)
+
+        def _write_mapping(path):
+            pd.DataFrame(
+                [
+                    {"original_label": "control", "harmonized_label": "Control"},
+                    {"original_label": "case", "harmonized_label": "Case"},
+                ]
+            ).to_csv(path, index=True)
+
+        artifacts = [
+            _write_artifact(tmp_path, "predictions.csv", "dataset_benchmark", _write_predictions),
+            _write_artifact(tmp_path, "extraction_protocol.json", "metadata_extraction_protocol", _write_protocol),
+            _write_artifact(tmp_path, "disease_harmonization_metadata.csv", "disease_harmonization_mapping", _write_mapping),
+        ]
+
+        dataset = BenchmarkingDatasetState(accession="GSE12345", output_dir=os.path.join(analysis_dir, "GSE12345"))
+        dataset.steps["make_predictions"].status = "completed"
+        state = BenchmarkingSubgraphState(
+            run_id="test-run",
+            config=BenchmarkingIngestionConfig(
+                output_root=analysis_dir,
+                accessions=["GSE12345"],
+                clock_list=["horvath2013"],
+                artifacts=artifacts,
+            ),
+            messages=[
+                HumanMessage(
+                    id="user-bench-2",
+                    content="benchmark GSE12345",
+                    additional_kwargs={"created_at": "2026-12-07T00:00:00+00:00"},
+                )
+            ],
+            datasets={"GSE12345": dataset},
+        )
+
+        command = summarize_benchmarking_results(state, {"configurable": {"thread_id": "benchmark-summary-thread"}})
+        update = command.update or {}
+        summary_messages = [m for m in update["main_messages"] if getattr(m, "artifact", None) and "rows" in m.artifact]
+        assert len(summary_messages) == 1
+        rows = summary_messages[0].artifact["rows"]
+        assert {row["accession_code"] for row in rows} == {"GSE12345", "Overall"}
+        assert all(row["clock"] == "horvath2013" for row in rows)
+        assert "warnings" not in update
+
+    def test_summary_skips_dataset_without_qualifying_metrics(self, tmp_path):
+        analysis_dir = os.path.join(str(tmp_path), "analysis")
+        os.makedirs(analysis_dir, exist_ok=True)
+
+        def _write_predictions(path):
+            _make_predictions_df().to_csv(path, index=True)
+
+        def _write_case_only_predictions(path):
+            pd.DataFrame(
+                {
+                    "Accession_Code": ["GSE67890"] * 4,
+                    "Disease_Status": ["Case"] * 4,
+                    "age": [50.0, 60.0, 70.0, 80.0],
+                    "horvath2013": [55.0, 58.0, 68.0, 10.0],
+                },
+                index=["GSM1", "GSM2", "GSM3", "GSM4"],
+            ).to_csv(path, index=True)
+
+        def _write_protocol(path):
+            with open(path, "w") as f:
+                json.dump({"disease_status": {"extraction": {"control_value": "Control"}}}, f)
+
+        artifacts = [
+            _write_artifact(tmp_path, "predictions.csv", "dataset_benchmark", _write_predictions),
+            _write_artifact(tmp_path, "extraction_protocol.json", "metadata_extraction_protocol", _write_protocol),
+            _write_artifact(
+                tmp_path,
+                "predictions_case_only.csv",
+                "dataset_benchmark",
+                _write_case_only_predictions,
+                accession_code="GSE67890",
+            ),
+            _write_artifact(
+                tmp_path,
+                "extraction_protocol_case_only.json",
+                "metadata_extraction_protocol",
+                _write_protocol,
+                accession_code="GSE67890",
+            ),
+        ]
+
+        datasets = {}
+        for accession_code in ("GSE12345", "GSE67890"):
+            dataset = BenchmarkingDatasetState(accession=accession_code, output_dir=os.path.join(analysis_dir, accession_code))
+            dataset.steps["make_predictions"].status = "completed"
+            datasets[accession_code] = dataset
+
+        state = BenchmarkingSubgraphState(
+            run_id="test-run",
+            config=BenchmarkingIngestionConfig(
+                output_root=analysis_dir,
+                accessions=["GSE12345", "GSE67890"],
+                clock_list=["horvath2013"],
+                artifacts=artifacts,
+            ),
+            messages=[
+                HumanMessage(
+                    id="user-bench-3",
+                    content="benchmark GSE12345 and GSE67890",
+                    additional_kwargs={"created_at": "2026-12-07T00:00:00+00:00"},
+                )
+            ],
+            datasets=datasets,
+        )
+
+        command = summarize_benchmarking_results(state, {"configurable": {"thread_id": "benchmark-summary-thread"}})
+        update = command.update or {}
+        summary_messages = [m for m in update["main_messages"] if getattr(m, "artifact", None) and "rows" in m.artifact]
+        assert len(summary_messages) == 1
+        rows = summary_messages[0].artifact["rows"]
+        assert {row["accession_code"] for row in rows} == {"GSE12345", "Overall"}
+        assert any("GSE67890" in warning for warning in update["warnings"])
+
+
+def _make_retrieval_state(output_root, clock_list):
+    os.makedirs(output_root, exist_ok=True)
+    return BenchmarkingSubgraphState(
+        run_id="test-retrieval",
+        config=BenchmarkingIngestionConfig(
+            output_root=output_root,
+            accessions=["GSE12345"],
+            clock_list=clock_list,
+        ),
+        messages=[
+            HumanMessage(
+                id="user-bench-retrieval",
+                content="benchmark GSE12345",
+                additional_kwargs={"created_at": "2026-12-07T00:00:00+00:00"},
+            )
+        ],
+        datasets={
+            "GSE12345": BenchmarkingDatasetState(
+                accession="GSE12345",
+                output_dir=os.path.join(output_root, "GSE12345"),
+            )
+        },
+    )
+
+
+class TestClockRetrievalNode:
+    def test_missing_internal_clock_model_is_skipped_with_error(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(benchmarking_nodes, "PROJECT_ROOT", tmp_path)
+        state = _make_retrieval_state(os.path.join(str(tmp_path), "analysis"), ["corticalage", "horvath2013"])
+
+        command = clock_retrieval_node(state, {"configurable": {"thread_id": "retrieval-thread"}})
+
+        update = command.update or {}
+        assert update["config"]["clock_list"] == ["horvath2013"]
+        assert len(update["errors"]) == 1
+        assert "corticalage_model.pkl" in update["errors"][0]
+        assert "build_clock_models.py" in update["errors"][0]
+        assert not [a for a in update["config"]["artifacts"] if a.kind == "clock"]
+
+    def test_internal_clock_model_registered_as_artifact(self, tmp_path, monkeypatch):
+        model_dir = os.path.join(str(tmp_path), "data")
+        os.makedirs(model_dir, exist_ok=True)
+        model_path = os.path.join(model_dir, "pcbrainage_model.pkl")
+        with open(model_path, "wb") as f:
+            f.write(b"dummy-model")
+        monkeypatch.setattr(benchmarking_nodes, "PROJECT_ROOT", tmp_path)
+        state = _make_retrieval_state(os.path.join(str(tmp_path), "analysis"), ["pcbrainage"])
+
+        command = clock_retrieval_node(state, {"configurable": {"thread_id": "retrieval-thread"}})
+
+        update = command.update or {}
+        clock_artifacts = [a for a in update["config"]["artifacts"] if a.kind == "clock"]
+        assert len(clock_artifacts) == 1
+        assert clock_artifacts[0].path == model_path
+        assert clock_artifacts[0].sha256 == compute_sha256(model_path, is_path=True)
+        assert clock_artifacts[0].bytes == os.path.getsize(model_path)
+        assert update["config"]["clock_list"] == ["pcbrainage"]
+
+    def test_pyaging_clock_retrieval_failure_is_skipped_with_error(self, tmp_path, monkeypatch):
+        def _raise_load_error(*args, **kwargs):
+            raise RuntimeError("clock download failed")
+
+        monkeypatch.setattr("methylcurate.agent.nodes.benchmarking.pya.predict._pred_utils.load_clock", _raise_load_error)
+        state = _make_retrieval_state(os.path.join(str(tmp_path), "analysis"), ["horvath2013"])
+
+        command = clock_retrieval_node(state, {"configurable": {"thread_id": "retrieval-thread"}})
+
+        update = command.update or {}
+        assert update["config"]["clock_list"] == []
+        assert len(update["errors"]) == 1
+        assert "horvath2013" in update["errors"][0]
+        assert "clock download failed" in update["errors"][0]

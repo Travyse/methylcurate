@@ -8,6 +8,7 @@ __all__ = [
     "compute_medae",
     "compute_pearson_r",
     "get_extraction_protocol",
+    "get_harmonized_control_label",
     "make_internal_clock_predictions",
 ]
 
@@ -53,7 +54,86 @@ def get_extraction_protocol(accession_code: str, artifacts: list[Any]) -> Any:
     return extraction_protocol
 
 
-def _get_healthy_subset(prediction_df, extraction_protocol):
+def _get_raw_control_value(extraction_protocol: Any) -> str | None:
+    """Read the raw disease control value from the metadata extraction protocol.
+
+    Args:
+        extraction_protocol (Any): Metadata extraction protocol loaded from its artifact.
+
+    Returns:
+        The raw control value as it appeared in the GEO metadata, or None if absent.
+    """
+    if not isinstance(extraction_protocol, dict):
+        return None
+    control_value = extraction_protocol.get("disease_status", {}).get("extraction", {}).get("control_value", None)
+    return control_value if control_value is not None else None
+
+
+def _as_comparable_label(value: Any) -> str | None:
+    """Normalize a label for comparison across str/numeric dtypes.
+
+    Numeric control codings (e.g. control encoded as 1) may be parsed as int or
+    float columns from CSV while the extraction protocol holds the same value as
+    a string. This renders both sides as strings, collapsing whole-number floats
+    (1.0) to integers ("1") so the comparison is dtype-insensitive.
+
+    Args:
+        value (Any): Label value from a protocol or mapping column.
+
+    Returns:
+        The label as a string, or None when the value is null.
+    """
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def get_harmonized_control_label(accession_code: str, artifacts: list[Any], extraction_protocol: Any) -> str | None:
+    """Resolve the healthy-control label used in prediction frames for a dataset.
+
+    The extraction protocol stores the raw control value as it appeared in the
+    GEO metadata, while prediction frames store harmonized disease labels. This
+    maps the raw control value to its harmonized counterpart using the dataset's
+    disease harmonization mapping artifact.
+
+    Args:
+        accession_code (str): The accession code for which to resolve the control label.
+        artifacts (List[Any]): A list of artifact references containing the disease
+            harmonization mapping.
+        extraction_protocol (Any): Metadata extraction protocol loaded from its artifact.
+
+    Returns:
+        The harmonized control label matching the "Disease_Status" column of the
+        prediction frame, or the raw control value when no mapping applies, or
+        None when the protocol has no control value.
+    """
+    control_value = _get_raw_control_value(extraction_protocol)
+    if control_value is None:
+        return None
+    artifact = next(
+        (
+            a
+            for a in artifacts
+            if getattr(a, "kind", None) == "disease_harmonization_mapping" and getattr(a, "accession_code", None) == accession_code
+        ),
+        None,
+    )
+    if artifact is None:
+        return control_value
+    mapping = pd.read_csv(artifact.path, index_col=0)
+    if "original_label" not in mapping.columns or "harmonized_label" not in mapping.columns:
+        return control_value
+    normalized_original = mapping["original_label"].map(_as_comparable_label)
+    normalized_control = _as_comparable_label(control_value)
+    matches = mapping.loc[normalized_original == normalized_control, "harmonized_label"]
+    if matches.empty or pd.isna(matches.iloc[0]):
+        return control_value
+    return matches.iloc[0]
+
+
+def _get_healthy_subset(prediction_df, extraction_protocol, control_label=None):
     """Extract the healthy control subset and return target disease labels.
 
     Args:
@@ -61,6 +141,8 @@ def _get_healthy_subset(prediction_df, extraction_protocol):
             "Disease_Status" columns.
         extraction_protocol: Dict with
             extraction_protocol["disease_status"]["extraction"]["control_value"].
+        control_label: Harmonized control label to filter "Disease_Status" on.
+            When None, falls back to the raw control value from the protocol.
 
     Returns:
         Tuple of (accession_code, control_label, healthy_subset, target_labels).
@@ -68,7 +150,8 @@ def _get_healthy_subset(prediction_df, extraction_protocol):
         target_labels lists unique non-control disease statuses.
     """
     accession_code = prediction_df["Accession_Code"].unique()[0]
-    control_label = extraction_protocol["disease_status"]["extraction"]["control_value"]
+    if control_label is None:
+        control_label = _get_raw_control_value(extraction_protocol)
     healthy_subset = prediction_df[prediction_df["Disease_Status"] == control_label]
     target_labels = [x for x in prediction_df["Disease_Status"].unique().tolist() if x != control_label]
     return accession_code, control_label, healthy_subset, target_labels
@@ -166,7 +249,7 @@ def compute_age_acceleration(adata: Any, clock_names: Sequence[str]):
     return adata
 
 
-def _compute_hc_metric(prediction_df, extraction_protocol, clocks, metric_fn, metric_name):
+def _compute_hc_metric(prediction_df, extraction_protocol, clocks, metric_fn, metric_name, control_label=None):
     """Compute a per-clock metric restricted to healthy control samples.
 
     Args:
@@ -175,13 +258,17 @@ def _compute_hc_metric(prediction_df, extraction_protocol, clocks, metric_fn, me
         clocks: List of clock names (or None, which defaults to none).
         metric_fn: Callable(clock_subset, clock_name) -> float.
         metric_name: Column name for the result in the output DataFrame.
+        control_label: Harmonized control label to filter "Disease_Status" on.
+            When None, falls back to the raw control value from the protocol.
 
     Returns:
-        DataFrame with columns ["Accession_Code", "Clock", metric_name].
+        DataFrame with columns ["Accession_Code", "Clock", metric_name]. Empty
+        results keep these columns so downstream merges stay well-formed.
     """
     accession_code, control_label, healthy_subset, _ = _get_healthy_subset(
         prediction_df,
         extraction_protocol,
+        control_label=control_label,
     )
     rows = []
     if clocks is None:
@@ -189,7 +276,7 @@ def _compute_hc_metric(prediction_df, extraction_protocol, clocks, metric_fn, me
     for clock in clocks:
         if clock.lower() in PACE_CLOCKS:
             continue
-        if clock not in prediction_df.columns:
+        if clock.lower() not in prediction_df.columns:
             continue
         clock_subset = healthy_subset.dropna(subset=[clock.lower(), "age"])
         if len(clock_subset) < 2:
@@ -202,13 +289,20 @@ def _compute_hc_metric(prediction_df, extraction_protocol, clocks, metric_fn, me
                 metric_name: score,
             }
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(
+        {
+            "Accession_Code": [row["Accession_Code"] for row in rows],
+            "Clock": [row["Clock"] for row in rows],
+            metric_name: [row[metric_name] for row in rows],
+        }
+    )
 
 
 def compute_mae(
     prediction_df: pd.DataFrame,
     extraction_protocol: dict[str, Any],
     clocks: Sequence[str] | None = None,
+    control_label: str | None = None,
 ) -> pd.DataFrame:
     """Compute the mean absolute error (MAE) between predicted and chronological age for each clock.
 
@@ -219,6 +313,8 @@ def compute_mae(
         prediction_df: DataFrame with predictions and metadata.
         extraction_protocol: Metadata extraction protocol.
         clocks: Clock names to analyze (uses all columns if None).
+        control_label: Harmonized control label to filter "Disease_Status" on.
+            When None, falls back to the raw control value from the protocol.
 
     Returns:
         DataFrame with MAE scores per clock.
@@ -229,6 +325,7 @@ def compute_mae(
         clocks,
         metric_fn=lambda clock_subset, clock: (abs(clock_subset[clock.lower()] - clock_subset["age"])).mean(),
         metric_name="MAE_score",
+        control_label=control_label,
     )
 
 
@@ -236,6 +333,7 @@ def compute_medae(
     prediction_df: pd.DataFrame,
     extraction_protocol: dict[str, Any],
     clocks: Sequence[str] | None = None,
+    control_label: str | None = None,
 ) -> pd.DataFrame:
     """Compute the median absolute error (MedAE) between predicted and chronological age for each clock.
 
@@ -246,6 +344,8 @@ def compute_medae(
         prediction_df: DataFrame with predictions and metadata.
         extraction_protocol: Metadata extraction protocol.
         clocks: Clock names to analyze (uses all columns if None).
+        control_label: Harmonized control label to filter "Disease_Status" on.
+            When None, falls back to the raw control value from the protocol.
 
     Returns:
         DataFrame with MedAE scores per clock.
@@ -256,6 +356,7 @@ def compute_medae(
         clocks,
         metric_fn=lambda clock_subset, clock: (abs(clock_subset[clock.lower()] - clock_subset["age"])).median(),
         metric_name="MedAE_score",
+        control_label=control_label,
     )
 
 
@@ -263,6 +364,7 @@ def compute_pearson_r(
     prediction_df: pd.DataFrame,
     extraction_protocol: dict[str, Any],
     clocks: Sequence[str] | None = None,
+    control_label: str | None = None,
 ) -> pd.DataFrame:
     """Compute the Pearson correlation between predicted and chronological age for each clock.
 
@@ -273,6 +375,8 @@ def compute_pearson_r(
         prediction_df: DataFrame with predictions and metadata.
         extraction_protocol: Metadata extraction protocol.
         clocks: Clock names to analyze (uses all columns if None).
+        control_label: Harmonized control label to filter "Disease_Status" on.
+            When None, falls back to the raw control value from the protocol.
 
     Returns:
         DataFrame with Pearson_R scores per clock.
@@ -283,6 +387,7 @@ def compute_pearson_r(
         clocks,
         metric_fn=lambda clock_subset, clock: stats.pearsonr(clock_subset[clock.lower()], clock_subset["age"])[0],
         metric_name="Pearson_R_score",
+        control_label=control_label,
     )
 
 
