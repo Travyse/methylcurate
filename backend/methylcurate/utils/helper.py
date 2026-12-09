@@ -22,6 +22,7 @@ __all__ = [
     "update_harmonization_progress_tracker",
     "harmonization_summary_message",
     "get_correct_methylation_data",
+    "format_file_size",
 ]
 import hashlib
 import json
@@ -1310,6 +1311,26 @@ def harmonization_summary_message(state: Any) -> AIMessage:
         content="\n".join(lines),
         additional_kwargs={"created_at": datetime.now(UTC).isoformat()},
     )
+
+
+def format_file_size(size_bytes: int) -> str:
+    """
+    Render a byte count as a compact human-readable string.
+
+    Args:
+        size_bytes (int): The size in bytes.
+
+    Returns:
+        str: The size rendered with a unit (e.g. "512 B", "245.3 MB").
+    """
+    value = float(size_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            if unit in ("B", "KB"):
+                return f"{value:.0f} {unit}"
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{value:.1f} TB"
 
 
 CURRENT_FILE = Path(__file__).resolve()

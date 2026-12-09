@@ -80,8 +80,29 @@ def _append_user_message(state: Any, user_text: str) -> None:
     raise TypeError(f"State has no messages container: {type(state)}")
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    """Read a boolean flag from the environment (unset means default)."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in {"true", "1", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    """Read an integer from the environment (unset or invalid means default)."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 def make_geo_ingestion_state(run_id: str, params: dict[str, Any]) -> GeoIngestionSubgraphState:
     params["output_root"] = os.path.join(params.get("output_root", "outputs/"), "data")
+    params.setdefault("rank_supplementary_files", _env_flag("MC_GEO_RANK_SUPPLEMENTARY_FILES", default=False))
+    params.setdefault("supplementary_sniff_bytes", _env_int("MC_GEO_SUPPLEMENTARY_SNIFF_BYTES", default=65536))
     config = GEOIngestionConfig.model_validate(params)
     datasets = {}
     for accession_code in config.accessions:

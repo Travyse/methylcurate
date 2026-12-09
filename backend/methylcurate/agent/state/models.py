@@ -78,6 +78,19 @@ class GEOIngestionConfig(BaseModel):
     output_root: NonEmptyStr
     accessions: list[NonEmptyStr]
     artifacts: list[ArtifactRef] = Field(default_factory=list)
+    rank_supplementary_files: bool = Field(
+        default=False,
+        description=(
+            "When the SOFT file lacks methylation data, rank supplementary files by "
+            "likelihood of being a beta/M-value matrix (extension, filename, size, and "
+            "a partial-content sniff) before presenting the selection review"
+        ),
+    )
+    supplementary_sniff_bytes: int = Field(
+        default=65536,
+        ge=8192,
+        description="Number of leading bytes to partially download per candidate file when ranking supplementary files",
+    )
 
     @field_validator("accessions", mode="before")
     @classmethod

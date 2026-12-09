@@ -45,3 +45,6 @@ from .metadata_column_extraction import (
 from .metadata_column_extraction import (
     extract_metadata_columns_alt as extract_metadata_columns_alt,
 )
+from .supplementary_file_ranking import (
+    rank_supplementary_files as rank_supplementary_files,
+)

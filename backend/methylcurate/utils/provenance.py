@@ -469,6 +469,31 @@ class ProvenanceLogger:
             step=step,
         )
 
+    def emit_supplementary_ranking_completed(
+        self,
+        *,
+        accession_code: str | None,
+        rankings: Sequence[dict[str, Any]] | None = None,
+        warnings: Sequence[str] | None = None,
+        step: str | None = None,
+    ) -> None:
+        """Emit the per-file assessment produced by supplementary file ranking.
+
+        Args:
+            accession_code: The GEO accession code the ranking covers.
+            rankings: Per-file dicts with id, category, score, size, and
+                evidence reasons, in ranked order.
+            warnings: Non-fatal ranking issues (e.g. unfetchable prefixes).
+            step: The workflow step the ranking ran under.
+        """
+        self._emit(
+            "SupplementaryRankingCompleted",
+            accession_code=accession_code,
+            rankings=[dict(ranking) for ranking in rankings] if rankings else [],
+            warnings=list(warnings) if warnings else [],
+            step=step,
+        )
+
     def emit_validation_completed(
         self,
         *,

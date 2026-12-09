@@ -21,10 +21,12 @@ from ....contracts.common import ArtifactRef
 from ....contracts.geo import (
     GEODownloadBatchInput,
     SupplementaryFileOption,
+    SupplementaryFileRanking,
     SupplementaryFileSelectionSubmission,
+    build_ranked_supplementary_file_options,
     build_supplementary_file_options,
 )
-from ....tools.geo import download_geo_datasets, get_platform_metadata, parallel_downloads
+from ....tools.geo import download_geo_datasets, get_platform_metadata, parallel_downloads, rank_supplementary_files
 from ....utils.helper import (
     check_step_completion,
     consolidate_artifacts,
@@ -308,6 +310,21 @@ SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT = (
     "are processed (often will have Beta or Proc in the file name, will be .txt, "
     ".csv, or .tsv files). You can also skip this dataset."
 )
+SUPPLEMENTARY_SELECTION_DESCRIPTION_RANKED = (
+    "This dataset's GSM samples do not include usable data tables. The available "
+    "supplementary files have been ranked by how likely they are processed beta or "
+    "M-value matrices (file name, size, and a partial content inspection); options "
+    "are ordered most-to-least likely and signal intensity files are ranked last. "
+    "Select which supplementary files to download as the methylation data. "
+    "Alternatively, skip this dataset."
+)
+SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT_RANKED = (
+    "This GEO dataset requires you to select the data files. The supplementary files "
+    "below are ordered by how likely they are processed beta or M-value matrices, "
+    "based on file name, size, and a partial content inspection. Files whose "
+    "descriptions mention signal intensities or unsupported formats are not "
+    "recommended. You can also skip this dataset."
+)
 
 
 def _build_supplementary_selection_review_id(state: GeoIngestionSubgraphState, accession_code: str) -> str:
@@ -350,6 +367,9 @@ def _supplementary_file_selection_review(
     *,
     accession_code: str,
     supplementary_files: list[str],
+    ranking: SupplementaryFileRanking | None = None,
+    description: str = SUPPLEMENTARY_SELECTION_DESCRIPTION,
+    interrupt_content: str = SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT,
 ) -> SupplementaryFileSelectionSubmission:
     """Pause for human selection of the supplementary data files.
 
@@ -357,23 +377,32 @@ def _supplementary_file_selection_review(
     interrupts so the user can select files to download or skip the dataset. On
     resume, the submitted selections are validated against the supplementary file
     selection contract and checked against the offered options before the
-    workflow continues.
+    workflow continues. When a *ranking* is provided, options are ordered by
+    descending score and carry per-file assessment hints instead of the
+    default alphabetical ordering.
 
     Args:
         state: The current state of the GEO ingestion subgraph.
         config: The configuration for the runnable, carrying the deps.
         accession_code: The GEO accession code the review covers.
         supplementary_files: The supplementary file paths offered for selection.
+        ranking: Optional ranked assessment used to order and annotate the
+            options (None falls back to the alphabetical option builder).
+        description: The description text rendered on the review card.
+        interrupt_content: The message content shown alongside the review card.
 
     Returns:
         The validated human review submission.
     """
-    options = build_supplementary_file_options(supplementary_files)
+    if ranking is not None:
+        options = build_ranked_supplementary_file_options(ranking)
+    else:
+        options = build_supplementary_file_options(supplementary_files)
     review_id = _build_supplementary_selection_review_id(state, accession_code)
     payload = {
         "id": review_id,
         "title": SUPPLEMENTARY_SELECTION_TITLE,
-        "description": SUPPLEMENTARY_SELECTION_DESCRIPTION,
+        "description": description,
         "options": [option.model_dump() for option in options],
         "actions": [
             {"id": "skip", "label": "Skip this dataset"},
@@ -382,7 +411,7 @@ def _supplementary_file_selection_review(
     }
     tool_message = ToolMessage(
         id=review_id,
-        content=SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT,
+        content=interrupt_content,
         tool_call_id=review_id,
         artifact=payload,
         additional_kwargs={
@@ -428,7 +457,59 @@ def _supplementary_file_selection_review(
     return submission
 
 
-def _check_if_data_present(
+async def _rank_or_fallback(
+    state: GeoIngestionSubgraphState,
+    config: RunnableConfig,
+    accession_code: str,
+    return_dict: dict[str, Any],
+) -> SupplementaryFileRanking | None:
+    """Rank supplementary files when enabled, degrading to None on failure.
+
+    The ranking runs on a worker thread so the short HTTP fetches do not
+    block the event loop. Any failure falls back to the unranked
+    selection card and records a warning on the dataset state.
+
+    Args:
+        state: The current state of the GEO ingestion subgraph.
+        config: The runnable config carrying the deps.
+        accession_code: The GEO accession code being ranked.
+        return_dict: The node update dict; dataset warnings are appended
+            in-place.
+
+    Returns:
+        The ranking on success, or None when ranking is disabled or failed.
+    """
+    if not getattr(state.config, "rank_supplementary_files", False):
+        return None
+    supplementary_files = return_dict["datasets"][accession_code].get("supplementary_files", [])
+    try:
+        ranking = await asyncio.to_thread(
+            rank_supplementary_files,
+            accession_code,
+            supplementary_files,
+            getattr(state.config, "supplementary_sniff_bytes", 65536),
+        )
+    except Exception as e:
+        return_dict["datasets"][accession_code]["warnings"].append(
+            f"Supplementary file ranking failed for {accession_code}: {e}. Falling back to unranked selection."
+        )
+        return None
+    for warning in ranking.warnings:
+        return_dict["datasets"][accession_code]["warnings"].append(f"Supplementary file ranking: {warning}")
+    deps_init = config["configurable"].get("deps")
+    if deps_init is not None and getattr(deps_init, "provenance", None) is not None:
+        provenance = deps_init.get_provenance(config["configurable"]["thread_id"])
+        if provenance is not None:
+            provenance.emit_supplementary_ranking_completed(
+                accession_code=accession_code,
+                rankings=[rank.model_dump() for rank in ranking.ranks],
+                warnings=ranking.warnings,
+                step="check_valid_dataset",
+            )
+    return ranking
+
+
+async def _check_if_data_present(
     artifacts: list[Any], return_dict: dict[str, Any], state: GeoIngestionSubgraphState, config: RunnableConfig
 ) -> dict[str, Any]:
     accession_code = list(return_dict["datasets"].keys())[0]
@@ -437,7 +518,22 @@ def _check_if_data_present(
     if feather_size < 2048:
         supplementary_files = return_dict["datasets"][accession_code].get("supplementary_files", [])
         if supplementary_files:
-            submission = _supplementary_file_selection_review(state, config, accession_code=accession_code, supplementary_files=supplementary_files)
+            ranking = await _rank_or_fallback(state, config, accession_code, return_dict)
+            if ranking is not None:
+                description = SUPPLEMENTARY_SELECTION_DESCRIPTION_RANKED
+                interrupt_content = SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT_RANKED
+            else:
+                description = SUPPLEMENTARY_SELECTION_DESCRIPTION
+                interrupt_content = SUPPLEMENTARY_SELECTION_INTERRUPT_CONTENT
+            submission = _supplementary_file_selection_review(
+                state,
+                config,
+                accession_code=accession_code,
+                supplementary_files=supplementary_files,
+                ranking=ranking,
+                description=description,
+                interrupt_content=interrupt_content,
+            )
 
             if submission.action == "skip":
                 return_dict["datasets"][accession_code]["status"] = "completed"
@@ -506,7 +602,7 @@ async def check_data_presence(state: GeoIngestionSubgraphState, config: Runnable
         "config": state.config.model_dump(),
         "datasets": {current_accession_code: state.datasets[current_accession_code].model_dump()},
     }
-    return_dict = _check_if_data_present(artifacts, return_dict, state, config)
+    return_dict = await _check_if_data_present(artifacts, return_dict, state, config)
 
     selections = return_dict.pop("_supplementary_selections", None)
     destdir = return_dict.pop("_supplementary_destdir", None)

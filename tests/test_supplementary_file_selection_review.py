@@ -10,6 +10,7 @@ from langgraph.types import Command
 from methylcurate.agent.nodes.geo import download as download_module
 from methylcurate.agent.nodes.geo.download import (
     SUPPLEMENTARY_SELECTION_DESCRIPTION,
+    SUPPLEMENTARY_SELECTION_DESCRIPTION_RANKED,
     SUPPLEMENTARY_SELECTION_TITLE,
     _build_supplementary_selection_review_id,
     check_data_presence,
@@ -21,6 +22,8 @@ from methylcurate.agent.state.models import (
 )
 from methylcurate.contracts.common import ArtifactRef
 from methylcurate.contracts.geo import (
+    SupplementaryFileRank,
+    SupplementaryFileRanking,
     SupplementaryFileSelectionSubmission,
     build_supplementary_file_options,
 )
@@ -112,6 +115,7 @@ def _make_geo_state(
     matrix_bytes=100,
     supplementary_files=None,
     accessions=None,
+    rank_supplementary_files=False,
 ):
     accession_codes = accessions or ["GSE12345"]
     datasets = {}
@@ -135,7 +139,12 @@ def _make_geo_state(
                 accession_code=accession_code,
             )
         )
-    config = GEOIngestionConfig(output_root=str(tmp_path), accessions=accession_codes, artifacts=artifacts)
+    config = GEOIngestionConfig(
+        output_root=str(tmp_path),
+        accessions=accession_codes,
+        artifacts=artifacts,
+        rank_supplementary_files=rank_supplementary_files,
+    )
     return GeoIngestionSubgraphState(
         run_id=run_id,
         config=config,
@@ -379,3 +388,163 @@ class TestSupplementaryFileSelectionNode:
         payload = result["__interrupt__"][0].value["artifact"]
         assert payload["id"] == _build_supplementary_selection_review_id(state, "GSE11111")
         assert [option["id"] for option in payload["options"]] == ["GSE12345_beta.txt.gz", "GSE12345_proc.csv"]
+
+
+def _ranking_for_supplementary_files(accession_code, sniff_bytes=None):
+    """A fake ranking that deliberately differs from alphabetical order."""
+    return SupplementaryFileRanking(
+        accession=accession_code,
+        ranks=[
+            SupplementaryFileRank(
+                id="GSE12345_proc.csv",
+                url=SUPPLEMENTARY_FILES[0],
+                size_bytes=250_000_000,
+                category="beta_like",
+                score=1.0,
+                reasons=["probe IDs detected in the first column"],
+                sniffed=True,
+            ),
+            SupplementaryFileRank(
+                id="GSE12345_beta.txt.gz",
+                url=SUPPLEMENTARY_FILES[1],
+                size_bytes=900_000_000,
+                category="signal_intensities",
+                score=0.05,
+                reasons=["header contains methylated/unmethylated signal columns"],
+                sniffed=True,
+            ),
+        ],
+    )
+
+
+class TestRankedSupplementarySelectionNode:
+    def test_ranking_orders_options_and_adds_hints(self, tmp_path, monkeypatch):
+        ranking_calls = []
+
+        def _fake_rank(accession_code, urls, sniff_bytes=65536):
+            ranking_calls.append((accession_code, list(urls), sniff_bytes))
+            return _ranking_for_supplementary_files(accession_code)
+
+        monkeypatch.setattr(download_module, "rank_supplementary_files", _fake_rank)
+        monkeypatch.setattr(download_module, "parallel_downloads", _fake_parallel_downloads())
+        state = _make_geo_state(tmp_path, rank_supplementary_files=True)
+        graph = _build_review_only_graph()
+        cfg = {"configurable": {"thread_id": "supp-ranked-thread-1"}}
+
+        result = asyncio.run(graph.ainvoke(state, cfg))
+        assert "__interrupt__" in result
+        payload = result["__interrupt__"][0].value["artifact"]
+
+        assert ranking_calls[0][0] == "GSE12345"
+        assert ranking_calls[0][1] == SUPPLEMENTARY_FILES
+        assert ranking_calls[0][2] == 65536
+        assert [option["id"] for option in payload["options"]] == ["GSE12345_proc.csv", "GSE12345_beta.txt.gz"]
+        assert all(option["description"] for option in payload["options"])
+        assert "probe IDs detected" in payload["options"][0]["description"]
+        assert payload["description"] == SUPPLEMENTARY_SELECTION_DESCRIPTION_RANKED
+
+    def test_ranked_confirm_resume_downloads_ranked_top_choice(self, tmp_path, monkeypatch):
+        captured = {}
+        monkeypatch.setattr(download_module, "rank_supplementary_files", _ranking_for_supplementary_files)
+        monkeypatch.setattr(download_module, "parallel_downloads", _fake_parallel_downloads(captured))
+        state = _make_geo_state(tmp_path, rank_supplementary_files=True)
+        graph = _build_review_only_graph()
+        cfg = {"configurable": {"thread_id": "supp-ranked-thread-2"}}
+
+        result = asyncio.run(graph.ainvoke(state, cfg))
+        payload = result["__interrupt__"][0].value["artifact"]
+
+        submission = {
+            "tool": {"name": "geoSupplementaryFileSelection", "tool_call_id": payload["id"]},
+            "data": {"action": "confirm", "selections": ["GSE12345_proc.csv"]},
+        }
+        asyncio.run(graph.ainvoke(Command(resume=submission), cfg))
+
+        assert captured["selections"] == [SUPPLEMENTARY_FILES[0]]
+        snapshot = graph.get_state(cfg)
+        dataset = snapshot.values["datasets"]["GSE12345"]
+        assert dataset["steps"]["check_valid_dataset"]["status"] == "completed"
+        assert dataset["is_valid_dataset"] is True
+
+    def test_ranking_failure_falls_back_to_unranked_card(self, tmp_path, monkeypatch):
+        def _broken_rank(accession_code, urls, sniff_bytes=65536):
+            raise RuntimeError("network down")
+
+        monkeypatch.setattr(download_module, "rank_supplementary_files", _broken_rank)
+        monkeypatch.setattr(download_module, "parallel_downloads", _fake_parallel_downloads())
+        state = _make_geo_state(tmp_path, rank_supplementary_files=True)
+        graph = _build_review_only_graph()
+        cfg = {"configurable": {"thread_id": "supp-ranked-thread-3"}}
+
+        result = asyncio.run(graph.ainvoke(state, cfg))
+        assert "__interrupt__" in result
+        payload = result["__interrupt__"][0].value["artifact"]
+
+        assert [option["id"] for option in payload["options"]] == ["GSE12345_beta.txt.gz", "GSE12345_proc.csv"]
+        assert payload["description"] == SUPPLEMENTARY_SELECTION_DESCRIPTION
+
+        submission = {
+            "tool": {"name": "geoSupplementaryFileSelection", "tool_call_id": payload["id"]},
+            "data": {"action": "confirm", "selections": ["GSE12345_beta.txt.gz"]},
+        }
+        asyncio.run(graph.ainvoke(Command(resume=submission), cfg))
+        snapshot = graph.get_state(cfg)
+        dataset = snapshot.values["datasets"]["GSE12345"]
+        assert dataset["steps"]["check_valid_dataset"]["status"] == "completed"
+        assert any("ranking failed" in warning for warning in dataset["warnings"])
+
+    def test_flag_disabled_does_not_rank(self, tmp_path, monkeypatch):
+        def _unexpected_rank(accession_code, urls, sniff_bytes=65536):
+            raise AssertionError("ranking must not run when disabled")
+
+        monkeypatch.setattr(download_module, "rank_supplementary_files", _unexpected_rank)
+        monkeypatch.setattr(download_module, "parallel_downloads", _fake_parallel_downloads())
+        state = _make_geo_state(tmp_path)
+        graph = _build_review_only_graph()
+        cfg = {"configurable": {"thread_id": "supp-ranked-thread-4"}}
+
+        result = asyncio.run(graph.ainvoke(state, cfg))
+        assert "__interrupt__" in result
+        payload = result["__interrupt__"][0].value["artifact"]
+        assert [option["id"] for option in payload["options"]] == ["GSE12345_beta.txt.gz", "GSE12345_proc.csv"]
+        assert payload["description"] == SUPPLEMENTARY_SELECTION_DESCRIPTION
+
+
+class TestGeoRankingEnvFlags:
+    def _make_state(self, tmp_path, params=None, run_id="run-1"):
+        from methylcurate.agent.state.utils import make_geo_ingestion_state
+
+        params = {"output_root": str(tmp_path), "accessions": ["GSE12345"], **(params or {})}
+        return make_geo_ingestion_state(run_id, params)
+
+    def test_default_is_disabled(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("MC_GEO_RANK_SUPPLEMENTARY_FILES", raising=False)
+        monkeypatch.delenv("MC_GEO_SUPPLEMENTARY_SNIFF_BYTES", raising=False)
+        state = self._make_state(tmp_path)
+        assert state.config.rank_supplementary_files is False
+        assert state.config.supplementary_sniff_bytes == 65536
+
+    def test_env_flag_enables_ranking(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MC_GEO_RANK_SUPPLEMENTARY_FILES", "true")
+        state = self._make_state(tmp_path)
+        assert state.config.rank_supplementary_files is True
+
+    def test_env_flag_false_keeps_disabled(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MC_GEO_RANK_SUPPLEMENTARY_FILES", "false")
+        state = self._make_state(tmp_path)
+        assert state.config.rank_supplementary_files is False
+
+    def test_params_override_env_flag(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MC_GEO_RANK_SUPPLEMENTARY_FILES", "true")
+        state = self._make_state(tmp_path, {"rank_supplementary_files": False})
+        assert state.config.rank_supplementary_files is False
+
+    def test_env_sniff_bytes_is_parsed(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MC_GEO_SUPPLEMENTARY_SNIFF_BYTES", "131072")
+        state = self._make_state(tmp_path)
+        assert state.config.supplementary_sniff_bytes == 131072
+
+    def test_invalid_env_sniff_bytes_falls_back_to_default(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MC_GEO_SUPPLEMENTARY_SNIFF_BYTES", "not-a-number")
+        state = self._make_state(tmp_path)
+        assert state.config.supplementary_sniff_bytes == 65536

@@ -1,0 +1,53 @@
+services:
+  backend:
+    build:
+      context: ../../../../
+      dockerfile: backend/Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - /Users/travyse/Documents/Research/Agentic-AI/methylcurate/backend:/app/backend
+      - /Users/travyse/Documents/Research/Agentic-AI/methylcurate/pyproject.toml:/app/pyproject.toml
+      - "/Volumes/My Passport/methylcurate/deepseek_v4_ranked_supplementary_files:/app/outputs"
+      # Clock model pickles built on the host by scripts/build_clock_models.py:
+      - ../../../../data:/app/data:ro
+      # To use a custom LLM config file, uncomment and place llm_config.yml next to compose.yaml:
+      - "/Users/travyse/Documents/Research/Agentic-AI/methylcurate/notebooks/experiments/configs/deepseek_v4_ranked_supplementary_files/llm_config.yml:/app/llm_config.yml:ro"
+      # To use a shared persistent GEO download cache, uncomment:
+      - "/Volumes/My Passport/methylcurate/cache:/app/cache"
+    environment:
+      - AAIS_OUTPUT_DIR=/app/outputs
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - OLLAMA_MODEL=deepseek-v4.1-flash:cloud
+      # Set LLM_CONFIG_PATH to use a custom LLM config file:
+      - LLM_CONFIG_PATH=/app/llm_config.yml
+      # Set AAIS_CACHE_DIR to use a shared persistent GEO download cache:
+      - AAIS_CACHE_DIR=/app/cache
+      # Set MC_GEO_RANK_SUPPLEMENTARY_FILES to true to rank supplementary files
+      # by likelihood of being a beta/M-value matrix when a dataset's SOFT file
+      # lacks methylation data (cheap HEAD + partial content inspection):
+      - MC_GEO_RANK_SUPPLEMENTARY_FILES=true
+      # Optionally tune how many leading bytes are inspected per file:
+      - MC_GEO_SUPPLEMENTARY_SNIFF_BYTES=65536
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  frontend:
+    build:
+      context: ../../../../frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    volumes:
+      - /Users/travyse/Documents/Research/Agentic-AI/methylcurate/frontend:/app
+      - /app/node_modules
+      - /app/.next
+    environment:
+      - LANGGRAPH_API_URL=http://backend:8000
+      - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY:-}
+      - NEXT_PUBLIC_LANGGRAPH_ASSISTANT_ID=${NEXT_PUBLIC_LANGGRAPH_ASSISTANT_ID:-}
+    depends_on:
+      - backend
+
+volumes:
+  outputs:

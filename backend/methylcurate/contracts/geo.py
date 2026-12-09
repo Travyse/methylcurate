@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
-from ..utils.helper import NonEmptyStr
+from ..utils.helper import NonEmptyStr, format_file_size
 from .common import ArtifactRef
 
 # ----------------------------
@@ -161,6 +161,121 @@ class SupplementaryFileSelectionSubmission(BaseModel):
         if self.action == "skip" and self.selections:
             raise ValueError("selections must be empty when action is 'skip'")
         return self
+
+
+# ----------------------------
+# Supplementary File Ranking Contracts
+# ----------------------------
+
+SupplementaryFileCategory = Literal[
+    "beta_like",
+    "m_value_like",
+    "matrix_like",
+    "signal_intensities",
+    "unsupported_format",
+    "unknown",
+]
+
+CATEGORY_LABELS: dict[SupplementaryFileCategory, str] = {
+    "beta_like": "Likely beta-value matrix",
+    "m_value_like": "Likely M-value matrix",
+    "matrix_like": "Possible methylation matrix",
+    "signal_intensities": "Signal intensities (not recommended)",
+    "unsupported_format": "Unsupported format",
+    "unknown": "Unclassified file",
+}
+
+
+class SupplementaryFileRank(BaseModel):
+    """
+    The ranking assessment for one candidate supplementary file.
+
+    Attributes:
+        id (NonEmptyStr): The supplementary file basename, matching the
+            selection card option id.
+        url (NonEmptyStr): The source URL of the file.
+        size_bytes (int | None): Total file size in bytes from a HEAD
+            request, or None when unavailable.
+        category (SupplementaryFileCategory): The classification of the
+            file derived from its extension, name, size, and (when
+            available) a partial-content sniff.
+        score (float): Deterministic likelihood score in [0, 1]; higher
+            means more likely to be the sought beta/M-value matrix.
+        reasons (list[str]): Human-readable evidence contributing to the
+            category and score.
+        sniffed (bool): Whether file content was partially downloaded and
+            inspected.
+    """
+
+    id: NonEmptyStr
+    url: NonEmptyStr
+    size_bytes: int | None = None
+    category: SupplementaryFileCategory = "unknown"
+    score: float = Field(..., ge=0.0, le=1.0)
+    reasons: list[str] = Field(default_factory=list)
+    sniffed: bool = False
+
+
+class SupplementaryFileRanking(BaseModel):
+    """
+    The ranked ordering of a dataset's candidate supplementary files.
+
+    Attributes:
+        accession (NonEmptyStr): The GEO accession code the ranking covers.
+        ranks (list[SupplementaryFileRank]): Files sorted by descending
+            score (ties broken by id) with evidence for each assessment.
+        warnings (list[str]): Non-fatal issues encountered while ranking
+            (e.g. a file whose prefix could not be fetched).
+    """
+
+    accession: NonEmptyStr
+    ranks: list[SupplementaryFileRank] = Field(default_factory=list)
+    warnings: list[NonEmptyStr] = Field(default_factory=list)
+
+
+def _format_size(size_bytes: int) -> str:
+    """Render a byte count as a compact human-readable string."""
+    return format_file_size(size_bytes)
+
+
+def describe_supplementary_file_rank(rank: SupplementaryFileRank) -> str:
+    """
+    Build the option description for one ranked supplementary file.
+
+    Args:
+        rank: The rank assessment to render.
+
+    Returns:
+        A one-line hint such as "Likely beta-value matrix (score 0.95,
+        245.3 MB): probe IDs detected with values within [0,1]".
+    """
+    size = _format_size(rank.size_bytes) if rank.size_bytes is not None else "unknown size"
+    evidence = "; ".join(rank.reasons[:3]) if rank.reasons else "no detailed evidence collected"
+    return f"{CATEGORY_LABELS[rank.category]} (score {rank.score:.2f}, {size}): {evidence}"
+
+
+def build_ranked_supplementary_file_options(ranking: SupplementaryFileRanking) -> list[SupplementaryFileOption]:
+    """
+    Build the supplementary file selection card options from a ranking.
+
+    Options are ordered by descending score (the ranking is already
+    ordered) so the most likely beta/M-value matrix is offered first, and
+    each option carries a hint describing the assessment.
+
+    Args:
+        ranking: The ranked assessment of the dataset's supplementary files.
+
+    Returns:
+        One SupplementaryFileOption per ranked file, in ranked order.
+    """
+    return [
+        SupplementaryFileOption(
+            id=rank.id,
+            label=rank.id,
+            description=describe_supplementary_file_rank(rank),
+        )
+        for rank in ranking.ranks
+    ]
 
 
 # ----------------------------
