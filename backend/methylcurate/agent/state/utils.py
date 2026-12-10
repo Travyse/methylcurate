@@ -101,7 +101,7 @@ def _env_int(name: str, default: int) -> int:
 
 def make_geo_ingestion_state(run_id: str, params: dict[str, Any]) -> GeoIngestionSubgraphState:
     params["output_root"] = os.path.join(params.get("output_root", "outputs/"), "data")
-    params.setdefault("rank_supplementary_files", _env_flag("MC_GEO_RANK_SUPPLEMENTARY_FILES", default=False))
+    params.setdefault("rank_supplementary_files", _env_flag("MC_GEO_RANK_SUPPLEMENTARY_FILES", default=True))
     params.setdefault("supplementary_sniff_bytes", _env_int("MC_GEO_SUPPLEMENTARY_SNIFF_BYTES", default=65536))
     config = GEOIngestionConfig.model_validate(params)
     datasets = {}

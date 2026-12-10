@@ -479,7 +479,7 @@ async def _rank_or_fallback(
     Returns:
         The ranking on success, or None when ranking is disabled or failed.
     """
-    if not getattr(state.config, "rank_supplementary_files", False):
+    if not getattr(state.config, "rank_supplementary_files", True):
         return None
     supplementary_files = return_dict["datasets"][accession_code].get("supplementary_files", [])
     try:

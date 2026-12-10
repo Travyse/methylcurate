@@ -517,11 +517,11 @@ class TestGeoRankingEnvFlags:
         params = {"output_root": str(tmp_path), "accessions": ["GSE12345"], **(params or {})}
         return make_geo_ingestion_state(run_id, params)
 
-    def test_default_is_disabled(self, tmp_path, monkeypatch):
+    def test_default_is_enabled(self, tmp_path, monkeypatch):
         monkeypatch.delenv("MC_GEO_RANK_SUPPLEMENTARY_FILES", raising=False)
         monkeypatch.delenv("MC_GEO_SUPPLEMENTARY_SNIFF_BYTES", raising=False)
         state = self._make_state(tmp_path)
-        assert state.config.rank_supplementary_files is False
+        assert state.config.rank_supplementary_files is True
         assert state.config.supplementary_sniff_bytes == 65536
 
     def test_env_flag_enables_ranking(self, tmp_path, monkeypatch):
@@ -538,6 +538,11 @@ class TestGeoRankingEnvFlags:
         monkeypatch.setenv("MC_GEO_RANK_SUPPLEMENTARY_FILES", "true")
         state = self._make_state(tmp_path, {"rank_supplementary_files": False})
         assert state.config.rank_supplementary_files is False
+
+    def test_params_override_env_flag_to_enable(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MC_GEO_RANK_SUPPLEMENTARY_FILES", "false")
+        state = self._make_state(tmp_path, {"rank_supplementary_files": True})
+        assert state.config.rank_supplementary_files is True
 
     def test_env_sniff_bytes_is_parsed(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MC_GEO_SUPPLEMENTARY_SNIFF_BYTES", "131072")

@@ -79,7 +79,7 @@ class GEOIngestionConfig(BaseModel):
     accessions: list[NonEmptyStr]
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     rank_supplementary_files: bool = Field(
-        default=False,
+        default=True,
         description=(
             "When the SOFT file lacks methylation data, rank supplementary files by "
             "likelihood of being a beta/M-value matrix (extension, filename, size, and "
